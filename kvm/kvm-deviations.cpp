@@ -23,6 +23,14 @@
 // case's instructions go on to do: completes, or faults at a later one, or
 // faults otherwise.  HOST_CANNOT_RUN marks a case that KVM on the host
 // cannot run at all; the entry's reason says why.
+//
+// The Sail model allows both outcomes of each entry: it makes the choice
+// `undefined` at the site (each such site cites this file), so that a
+// property proved of the model holds on the hosts as well.  The C emulator
+// resolves an undefined bool to false, which is the manuals' outcome, and
+// so it still differs from the host here.  The exception is the INT1 entry,
+// an artifact of KVM on AMD rather than of the processor, which the model
+// does not allow.
 
 #include "kvm-harness.h"
 #include <cpuid.h>

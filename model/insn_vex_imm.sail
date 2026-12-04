@@ -256,6 +256,10 @@ function dispatch_vex_0f3a(opcode, pfx) = {
         match dest { RM_reg(r) => v(r) = zero_extend(32, w), RM_mem(m) => v(m) = w }
       },
       22 => { // VPEXTRD (SEL = imm8[1:0]) / VPEXTRQ (SEL = imm8[0])
+        // Both manuals make VEX.W1 VPEXTRD outside 64-bit mode, but a Zen 4
+        // raises #UD (kvm-deviations.cpp), so the #UD is undefined there.
+        let ud : bool = undefined;
+        if pfx.vex_w & cur_mode != LongMode & ud then raise_UD();
         if vex_gpr_size(pfx) == 64 then v(dest) = velem(64, ZMM[src], imm[0])
         else v(dest) = velem(32, ZMM[src], imm[1..0])
       },

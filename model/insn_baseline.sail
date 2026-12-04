@@ -503,7 +503,9 @@ function exec_tpause_umwait(r, is_umwait) = {
 // the address size; DS unless overridden.  The SDM gives the instruction
 // "the permission checking and faults associated with a byte load"
 // (#GP(0) or #SS(0) for a non-canonical address, #PF), so the model reads
-// a byte there; the monitored range itself is not tracked.
+// a byte there; the monitored range itself is not tracked.  An Emerald
+// Rapids completes UMONITOR on a non-canonical or unmapped address
+// (kvm-deviations.cpp), so whether the checks are made is undefined.
 val exec_umonitor : (GPRRef, Prefixes) -> unit
 function exec_umonitor(r, pfx) = {
   if ~(has_waitpkg) then raise_UD();
@@ -512,7 +514,11 @@ function exec_umonitor(r, pfx) = {
     32 => zero_extend(v(32, r)),
     64 => v(64, r),
   };
-  let _ : byte = read_mem(struct { seg = resolve_seg(pfx, DS), addr = ea });
+  let checked : bool = undefined;
+  if ~(checked) then {
+    let _ : byte = read_mem(struct { seg = resolve_seg(pfx, DS), addr = ea });
+    ()
+  };
   umonitor_armed = true
 }
 

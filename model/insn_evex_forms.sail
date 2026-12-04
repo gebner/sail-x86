@@ -1096,7 +1096,12 @@ function evex_check_form(mmm, opcode, pfx) = {
   // also in the register form of a form with a broadcast ("EVEX.b == 1 |
   // Non-Memory instructions that specify neither {er} nor {sae} | #UD |
   // #UD", APM Vol.4 §3.2.4).
-  if pfx.evex_b & (if is_reg then f.rounding == RC_NONE else f.bcst == 0) then raise_UD();
+  // A Zen 4 ignores EVEX.b in such a register form (kvm-deviations.cpp),
+  // so there the #UD is undefined, and an ignored EVEX.b is cleared.
+  let b_ignored : bool = undefined;
+  let b_ignored : bool = pfx.evex_b & is_reg & f.rounding == RC_NONE & b_ignored;
+  if pfx.evex_b & ~(b_ignored) & (if is_reg then f.rounding == RC_NONE else f.bcst == 0)
+  then raise_UD();
   let rc_form : bool = pfx.evex_b & is_reg & f.rounding != RC_NONE;
 
   // EVEX.L'L (Table 2-38): one of the vector lengths of the form's rows;
@@ -1131,14 +1136,22 @@ function evex_check_form(mmm, opcode, pfx) = {
   // 1 | Single source operand instructions | #UD | #UD", whose VSIB
   // exemption, note 3, is in the 64-bit column only; Vol.4 §3.2.4) and has
   // no rule for V' or P[14] where vvvv names a register outside 64-bit
-  // mode, so the model applies the SDM's to both vendors.
+  // mode, so the model applies the SDM's to both vendors.  A Zen 4 ignores
+  // EVEX.V' outside 64-bit mode in all three cases (kvm-deviations.cpp), so
+  // there the #UD of an EVEX.V' of 0 is undefined, and an ignored V' is
+  // cleared.
   let legacy : bool = cur_mode != LongMode;
+  let v_ignored : bool = undefined;
+  let v_ignored : bool = legacy & v_ignored;
   match f.vvvv {
-    V_REG  => if legacy & pfx.evex_vvvvv >= 16 then raise_UD(),
-    V_NONE => if pfx.evex_vvvvv != 0 then raise_UD(),
-    V_VSIB => if pfx.evex_vvvvv % 16 != 0 | legacy & pfx.evex_vvvvv >= 16 then raise_UD(),
+    V_REG  => if legacy & pfx.evex_vvvvv >= 16 & ~(v_ignored) then raise_UD(),
+    V_NONE => if pfx.evex_vvvvv % 16 != 0 | pfx.evex_vvvvv >= 16 & ~(v_ignored) then raise_UD(),
+    V_VSIB => if pfx.evex_vvvvv % 16 != 0 | legacy & pfx.evex_vvvvv >= 16 & ~(v_ignored) then raise_UD(),
   };
-  let vvvvv : simd_idx = if legacy & f.vvvv == V_REG then pfx.evex_vvvvv % 8 else pfx.evex_vvvvv;
+  let vvvvv : simd_idx =
+    if legacy & f.vvvv == V_REG then pfx.evex_vvvvv % 8
+    else if v_ignored then pfx.evex_vvvvv % 16
+    else pfx.evex_vvvvv;
 
   // EVEX.aaa and EVEX.z (Table 2-42): an instruction without an opmask
   // needs aaa = 000b, and a gather or scatter, which updates its mask,
@@ -1157,7 +1170,20 @@ function evex_check_form(mmm, opcode, pfx) = {
   if unmasked_form & masked then raise_UD();
   if f.vvvv == V_VSIB & ~(masked) then raise_UD();
   let zeroing_ok : bool = masked & (f.masking == K_ZERO | f.masking == K_ZERO_RM & is_reg);
-  if pfx.evex_z == bitone & ~(zeroing_ok) then raise_UD();
+  // A Zen 4 ignores EVEX.z with aaa = 000b where the zeroing would apply to
+  // a vector register (kvm-deviations.cpp), so the #UD is undefined there,
+  // and an ignored EVEX.z is cleared.
+  let z_ignored : bool = undefined;
+  let vector_dest : bool = match f.masking {
+    K_NONE    => true,
+    K_ZERO    => true,
+    K_NONE_RM => is_reg,
+    K_ZERO_RM => is_reg,
+    _         => false,
+  };
+  let z_ignored : bool = pfx.evex_z == bitone & ~(masked) & vector_dest
+                         & ~(evex_kreg_destination(mmm, opcode, pp)) & z_ignored;
+  if pfx.evex_z == bitone & ~(zeroing_ok) & ~(z_ignored) then raise_UD();
 
   // The conditions of single instructions: a VSIB operand needs a SIB byte,
   // and a gather's destination must not be its index register (SDM
@@ -1180,7 +1206,7 @@ function evex_check_form(mmm, opcode, pfx) = {
     if modrm[2..0] != 0b100 then raise_UD();
     let sib = peek_sib();
     let index : simd_idx =
-      (if pfx.evex_vvvvv >= 16 then 16 else 0) + unsigned(pfx.rex_x @ sib[5..3]);
+      (if vvvvv >= 16 then 16 else 0) + unsigned(pfx.rex_x @ sib[5..3]);
     if mmm == 2 & 144 <= op & op <= 147 & dst == index then raise_UD()
   };
   if evex_kreg_destination(mmm, opcode, pp) & (pfx.rex_r == 0b1 | pfx.evex_rr == 0b1)
@@ -1191,5 +1217,8 @@ function evex_check_form(mmm, opcode, pfx) = {
   if complex_fp16 & (dst == vvvvv | is_reg & dst == evex_rm_reg_idx(modrm, pfx))
   then raise_UD();
 
-  { pfx with evex_vvvvv = vvvvv }
+  { pfx with
+    evex_vvvvv = vvvvv,
+    evex_b = pfx.evex_b & ~(b_ignored),
+    evex_z = if z_ignored then bitzero else pfx.evex_z }
 }

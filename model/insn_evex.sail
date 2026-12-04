@@ -165,7 +165,16 @@ function evex_kmask64(pfx) = {
 // set, and ..."), but not the alignment #GP ("EVEX.512: Memory operand is
 // not 64-byte aligned", SDM Vol.2A Table 2-46), and APM MOVAPS says "A
 // memory operand that is not aligned causes a general-protection
-// exception" (Vol.4 p.284).  The handlers call check_alignment.
+// exception" (Vol.4 p.284).  Intel (Emerald Rapids) and AMD (Zen 4)
+// processors run such a move without the #GP when its writemask selects
+// no element (kvm-deviations.cpp), so the check is undefined then.
+val evex_check_alignment : forall 'a, 'a in {16, 32, 64}.
+  (MemRef, int('a), Prefixes, range(1, 64)) -> unit
+function evex_check_alignment(m, align, pfx, nelem) = {
+  let skipped : bool = undefined;
+  let none : bool = (evex_kmask64(pfx) & (ones(64) >> (64 - nelem))) == zeros();
+  if ~(none & skipped) then check_alignment(m, align)
+}
 
 struct Writemask('n : Int), 'n > 0 = {
   bits : bits('n),

@@ -16,7 +16,10 @@
 // "DEST[MAXVL-1:VL] := 0" (DEST[MAXVL-1:VL/2] for qword indices and dword
 // elements).  For dword elements with qword indices the SDM also lets
 // those higher parts be zeroed "even if the instruction triggers an
-// exception" (p.5-548), which the model does not do.
+// exception" (p.5-548), which the model does not do.  Intel (Emerald
+// Rapids) and AMD (Zen 4) processors clear the destination above VL as
+// soon as an element is loaded, so that a fault on a later one leaves it
+// cleared (kvm-deviations.cpp); whether they do is undefined.
 val exec_gather : forall 'vl 'iw 'ew, 'vl in {128, 256, 512} & 'iw in {32, 64} & 'ew in {32, 64}.
   (implicit('vl), int('iw), int('ew), simd_idx, VSIB, kreg_idx) -> unit
 function exec_gather(vl, iw, ew, dst, vsib, k_idx) = {
@@ -26,6 +29,7 @@ function exec_gather(vl, iw, ew, dst, vsib, k_idx) = {
   let hits = pending_dbp;
   var k : qword = read_kreg(k_idx);
   var stopped : bool = false;
+  let early_clear : bool = undefined;
   foreach (i from 0 to (n - 1)) {
     if ~(stopped) & k[i] == bitone then {
       let idx : bits('iw) = (indices >> (i * iw))[iw - 1 .. 0];
@@ -33,6 +37,7 @@ function exec_gather(vl, iw, ew, dst, vsib, k_idx) = {
         Some(v) => {
           let olo = i * ew;
           ZMM[dst] = (ZMM[dst] & ~(elem << olo)) | (zero_extend(v) << olo);
+          if early_clear then ZMM[dst] = ZMM[dst] & (ones() >> (512 - n * ew));
           k[i] = bitzero;
           write_kreg(k_idx, k)
         },

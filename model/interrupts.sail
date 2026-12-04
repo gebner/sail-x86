@@ -265,8 +265,13 @@ function deliver_exception_vm86(vec, err_code, kind) = {
   // move SP alone: "SS := NewSS; ESP := NewESP" (SDM Vol.2A INT n,
   // INTERRUPT-FROM-VIRTUAL-8086-MODE, 3-476), "temp_RSP = READ_MEM.d
   // [tss:new_cpl*8+4]" and "RSP = temp_RSP" (APM Vol.3 INT p.199,
-  // READ_INNER_LEVEL_SP p.74).
-  v(32, RSP) = if stack_desc.seg_db == bitone then bottom else esp0[31..16] @ bottom[15..0];
+  // READ_INNER_LEVEL_SP p.74).  Intel (Emerald Rapids) and AMD (Zen 4)
+  // processors load SP alone and keep the interrupted ESP's bits 31:16
+  // (kvm-deviations.cpp), so on a 16-bit stack those bits are ESP0's or
+  // the old ESP's, undefined which.
+  let keep_high : bool = undefined;
+  let high : bits(16) = if keep_high then old_sp[31..16] else esp0[31..16];
+  v(32, RSP) = if stack_desc.seg_db == bitone then bottom else high @ bottom[15..0];
   foreach (j from 0 to 3) {
     let i : segreg_idx = match j { 0 => ES, 1 => DS, 2 => FS, _ => GS };
     write_segreg(i, 0x0000);

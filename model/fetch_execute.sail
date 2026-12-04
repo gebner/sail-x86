@@ -254,8 +254,11 @@ function step() = {
   // debug exceptions to occur until the instruction immediately following
   // the MOV SS or POP SS instruction completes execution" (APM Vol.2
   // §8.1.4, p.245).  RF is then cleared, so it protects exactly one
-  // instruction.
-  if RF == 0b0 & ss_shadow != 1 then {
+  // instruction.  A Zen 4 takes the breakpoint all the same
+  // (kvm-deviations.cpp), so after MOV SS/POP SS whether it is taken is
+  // undefined.
+  let shadow_bp : bool = undefined;
+  if RF == 0b0 & (ss_shadow != 1 | shadow_bp) then {
     let lin = RIP + get_seg_base(CS);
     let hits = insn_breakpoint_matches(lin, true);
     if hits != 0x0 then {

@@ -185,11 +185,24 @@ function x87_check_second_result() =
 // destination and the TOP are not changed." (APM Vol.1 Table 6-22).
 // FCOMI and FCOMIP (signaling) raise #IA for any NaN, FUCOMI and FUCOMIP
 // only for an SNaN.
+// Intel (Emerald Rapids) and AMD (Zen 4) processors set ZF, PF and CF to
+// unordered (111) before an unmasked stack underflow stops FCOMI, FUCOMI,
+// FCOMIP or FUCOMIP (kvm-deviations.cpp), against both manuals; whether
+// the flags are left or set is undefined.
+val x87_compare_operand : int -> fp80
+function x87_compare_operand(i) = {
+  let unordered : bool = undefined;
+  if x87_is_empty(i) & x87_cw[0] == bitzero & unordered then {
+    ZF = 0b1; PF = 0b1; CF = 0b1
+  };
+  x87_operand(i)
+}
+
 val x87_compare_eflags : (int, bool) -> unit
 function x87_compare_eflags(sti, signaling) = {
   OF = 0b0; SF = 0b0; AF = 0b0;
-  let a = x87_operand(0);
-  let b = x87_operand(sti);
+  let a = x87_compare_operand(0);
+  let b = x87_compare_operand(sti);
   match if signaling then __f80_compare_sig(a, b) else __f80_compare(a, b) {
     FP_UNORDERED => { ZF = 0b1; PF = 0b1; CF = 0b1 },
     FP_GT        => { ZF = 0b0; PF = 0b0; CF = 0b0 },
@@ -250,14 +263,27 @@ function x87_fcmov(sti, cond) = {
 // NaN or unsupported-format source, nor after a stack fault; the model
 // clears it first, so also when an unmasked stack fault ends the
 // instruction.
+//
+// The silicon disagrees for FSINCOS and FPTAN: Intel (Emerald Rapids) and
+// AMD (Zen 4) processors take an out-of-range source with ST(7) full as a
+// stack overflow, with C2 = 0, the indefinite as both results when masked
+// and IE, SF and ES when unmasked (kvm-deviations.cpp).  Which of the two
+// happens is undefined; the overflow computes on the indefinite, which
+// raises nothing more.
 val x87_trig_source : bool -> option(fp80)
 function x87_trig_source(pushes) = {
   x87_sw[10] = 0b0;
   let x = x87_operand(0);
   let exp = unsigned(x[78..64]);
   if ~(x87_stack_faulted) & exp >= 16446 & exp < 32767 & x[63] == bitone then {  // 403EH, 7FFFH
-    x87_sw[10] = 0b1;
-    None()
+    let overflow : bool = undefined;
+    if pushes & ~(x87_is_empty(7)) & overflow then {
+      x87_check_second_result();
+      Some(x87_indefinite)
+    } else {
+      x87_sw[10] = 0b1;
+      None()
+    }
   } else {
     if pushes then x87_check_second_result();
     Some(x)

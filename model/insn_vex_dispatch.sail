@@ -678,7 +678,7 @@ function vex_check_form(map, opcode, pfx) = {
   let pfx = if cur_mode != LongMode then { pfx with vex_vvvv = pfx.vex_vvvv % 8 } else pfx;
   let op : range(0, 255) = unsigned(opcode);
   // VZEROUPPER and VZEROALL have no ModR/M byte.
-  if map != 1 | op != 119 then {
+  let pfx : Prefixes = if map != 1 | op != 119 then {
     let modrm = vex_peek_modrm();
     if ~(vex_digit_valid(map, opcode, unsigned(modrm[5..3]))) then raise_UD();
     if map == 2 & 144 <= op & op <= 147 then {
@@ -709,9 +709,14 @@ function vex_check_form(map, opcode, pfx) = {
       _ => false,
     };
     let k_vvvv : bool = k_reg & map == 1 & op != 68 & op < 144;
-    if (k_reg & pfx.rex_r == 0b1) | (k_vvvv & pfx.vex_vvvv >= 8)
-    then raise_UD()
-  };
+    // A Zen 4 ignores both bits (kvm-deviations.cpp), so the #UD is
+    // undefined, and ignored bits are cleared.
+    let ignored : bool = undefined;
+    if (k_reg & pfx.rex_r == 0b1) | (k_vvvv & pfx.vex_vvvv >= 8) then {
+      if ~(ignored) then raise_UD();
+      if k_reg then { pfx with rex_r = 0b0, vex_vvvv = pfx.vex_vvvv % 8 } else pfx
+    } else pfx
+  } else pfx;
   if ~(vex_feature_present(map, opcode, pfx)) then raise_UD();
   // The opmask instructions need the AVX-512 state (Table 2-65, "TYPE K20
   // Exception Definition": "State requirement, Table 2-39 not met").

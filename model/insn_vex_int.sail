@@ -328,9 +328,15 @@ function dispatch_vex_0f_int(op, pfx) = {
         // W1 rows for 64-bit mode only ("These encodings are only
         // available in 64-bit mode", Vol.4 KMOVQ) and makes another W an
         // "Undefined case of a value of VEX.W" that "may cause a #UD"
-        // (§3.2.5); the model follows the SDM on both vendors.
+        // (§3.2.5).  A Zen 4 runs it as a 64-bit move (kvm-deviations.cpp),
+        // so outside 64-bit mode VEX.W1 is undefined among #UD, KMOVD and
+        // KMOVQ.
         if mp == MP_F2 then {
-          if vex_gpr_size(pfx) == 64 then write_kreg(k1, v(64, r))     // KMOVQ
+          let (ud, wide) : (bool, bool) = (undefined, undefined);
+          let w1_legacy : bool = pfx.vex_w & cur_mode != LongMode;
+          if w1_legacy & ud then raise_UD();
+          if vex_gpr_size(pfx) == 64 | w1_legacy & wide
+          then write_kreg(k1, v(64, r))                                // KMOVQ
           else write_kreg(k1, zero_extend(v(32, r)))                   // KMOVD
         } else if mp == MP_66 then {
           write_kreg(k1, zero_extend(v(32, r)[7..0]))                  // KMOVB

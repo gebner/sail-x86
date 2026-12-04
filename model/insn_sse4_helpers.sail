@@ -46,14 +46,16 @@ function gather_addr(vsib, idx) = {
 // detected (paging.sail), and the model leaves CR2 so when the #DB takes
 // its place; the manuals say only "When a page fault occurs, the
 // processor loads the CR2 register with the linear address that generated
-// the exception" (SDM Vol.3A §5.7, p.5-38).
+// the exception" (SDM Vol.3A §5.7, p.5-38).  A Zen 4 pushes RF = 0 all
+// the same (kvm-deviations.cpp), so RF is set or not, undefined which.
 val vsib_trap_in_lieu : (bits(4), bits(4)) -> bool
 function vsib_trap_in_lieu(before, hits) = {
   pending_dbp = before;
   if before == hits then false
   else {
     next_rip = Some(insn_start);
-    RF = 0b1;
+    let rf_clear : bool = undefined;
+    RF = if rf_clear then 0b0 else 0b1;
     true
   }
 }
@@ -142,7 +144,10 @@ function decode_vsib_vex(modrm, pfx) = {
 // correspond to any elements", may be zeroed "even if the instruction
 // triggers an exception" (p.5-551); the model zeroes them when the
 // Operation does.  The APM says only that the registers "may be observed
-// as partially updated" (VPGATHERDD, p.1397).
+// as partially updated" (VPGATHERDD, p.1397).  An Emerald Rapids clears the
+// destination above VL as soon as an element is loaded, so that a fault on
+// a later one leaves it cleared (kvm-deviations.cpp); whether that happens
+// is undefined.
 val vex_gather : forall 'vl 'iw 'ew, 'vl in {128, 256} & 'iw in {32, 64} & 'ew in {32, 64}.
   (implicit('vl), int('iw), int('ew), simd_idx, simd_idx, VSIB) -> unit
 function vex_gather(vl, iw, ew, dst, mask_idx, vsib) = {
@@ -157,13 +162,17 @@ function vex_gather(vl, iw, ew, dst, mask_idx, vsib) = {
   ZMM[mask_idx] = mask;
   let hits = pending_dbp;
   var stopped : bool = false;
+  let early_clear : bool = undefined;
   foreach (i from 0 to (n - 1)) {
     if ~(stopped) then {
       let olo = i * ew;
       if (mask >> olo)[0] == bitone then {
         let idx : bits('iw) = (indices >> (i * iw))[iw - 1 .. 0];
         match vsib_read(ew, gather_addr(vsib, idx), hits) {
-          Some(v) => ZMM[dst] = (ZMM[dst] & ~(elem << olo)) | (zero_extend(v) << olo),
+          Some(v) => {
+            ZMM[dst] = (ZMM[dst] & ~(elem << olo)) | (zero_extend(v) << olo);
+            if early_clear then ZMM[dst] = ZMM[dst] & (ones() >> (512 - n * ew))
+          },
           None() => stopped = true,
         }
       };
