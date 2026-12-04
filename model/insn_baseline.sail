@@ -505,7 +505,7 @@ function exec_tpause_umwait(r, is_umwait) = {
   let ctl : dword = v(32, r);
   if ctl[31..1] != zeros() then raise_GP0();
   if CR4[2] == 0b1 & cur_cpl != 0 then raise_GP0();
-  let limit : qword = zero_extend(__rdmsr(0x000000E1)[31..2] @ 0b00);
+  let limit : qword = zero_extend(IA32_UMWAIT_CONTROL[31..2] @ 0b00);
   let tsc : qword = __rdtsc();
   let instr_deadline : qword = v(32, RDX) @ v(32, RAX);
   let rests : bool = ~(is_umwait) | umonitor_armed;
@@ -727,7 +727,7 @@ function fast_call_stack(dpl) = struct {
 // RF is clear here already (the fetch clears it), as both leave it.
 val exec_syscall : unit -> unit
 function exec_syscall() = {
-  let star : qword = __rdmsr(0xC0000081);
+  let star : qword = IA32_STAR;
   let flags = read_rflags();
   write_segreg(CS, star[47..32] & 0xFFFC);
   write_segreg(SS, star[47..32] + 0x0008);
@@ -740,11 +740,11 @@ function exec_syscall() = {
     // model's fetch clears RF before the instruction executes, so it is 0
     // in `flags`.)
     v(R11) = if (undefined : bool) then flags & ~(0x0000000000010000) else flags;
-    let fmask : qword = __rdmsr(0xC0000084);
+    let fmask : qword = IA32_FMASK;
     write_rflags(flags & ~(fmask));
     if fmask[19] == bitone then VIF = bitzero;
     if fmask[20] == bitone then VIP = bitzero;
-    let target : qword = __rdmsr(if cur_mode == LongMode then 0xC0000082 else 0xC0000083);
+    let target : qword = if cur_mode == LongMode then IA32_LSTAR else IA32_CSTAR;
     SegCache[CS] = fast_call_code(0, true);
     cur_mode = LongMode;
     next_rip = Some(target)
@@ -770,7 +770,7 @@ val exec_sysret : Prefixes -> unit
 function exec_sysret(pfx) = {
   if EFER[0] != 0b1 then raise_UD();
   if cur_mode == RealMode | cur_mode == Virtual8086Mode | cur_cpl != 0 then raise_GP0();
-  let star : qword = __rdmsr(0xC0000081);
+  let star : qword = IA32_STAR;
   let sysret_cs : word = star[63..48];
   if cur_mode == LongMode then {
     // With a 64-bit operand size RIP := RCX, else RIP := ECX.  The SDM
@@ -833,7 +833,7 @@ function exec_sysret(pfx) = {
 // mode"), where the model executes the SDM's.
 val exec_sysenter : unit -> unit
 function exec_sysenter() = {
-  let sysenter_cs : qword = __rdmsr(0x00000174);
+  let sysenter_cs : qword = IA32_SYSENTER_CS;
   if CR0[0] == 0b0 | sysenter_cs[15..2] == zeros() then raise_GP0();
   let ia32e : bool = EFER[10] == 0b1;
   // The selectors outside long mode, where the manuals differ: the SDM
@@ -851,8 +851,8 @@ function exec_sysenter() = {
   // Leaving virtual-8086 mode clears VM.
   cur_mode = if ia32e then LongMode else ProtectedMode;
   IF_flag = 0b0;
-  let sysenter_esp : qword = __rdmsr(0x00000175);
-  let sysenter_eip : qword = __rdmsr(0x00000176);
+  let sysenter_esp : qword = IA32_SYSENTER_ESP;
+  let sysenter_eip : qword = IA32_SYSENTER_EIP;
   v(RSP) = if ia32e then sysenter_esp else zero_extend(sysenter_esp[31..0]);
   next_rip = Some(if ia32e then sysenter_eip else zero_extend(sysenter_eip[31..0]))
 }
@@ -877,7 +877,7 @@ function exec_sysenter() = {
 // follows the Operation section, the instruction's definition.
 val exec_sysexit : Prefixes -> unit
 function exec_sysexit(pfx) = {
-  let sysenter_cs : qword = __rdmsr(0x00000174);
+  let sysenter_cs : qword = IA32_SYSENTER_CS;
   if sysenter_cs[15..2] == zeros() | CR0[0] == 0b0 | cur_cpl != 0 then raise_GP0();
   if pfx.rex_w & ~(is_canonical_linear(v(64, RCX)) & is_canonical_linear(v(64, RDX))) then raise_GP0();
   // The selectors outside long mode, where the manuals differ: the SDM
@@ -1184,7 +1184,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           let tsc = __rdtsc();
           v(RAX) = tsc[31..0];
           v(RDX) = tsc[63..32];
-          v(RCX) = __rdmsr(0xC0000103)[31..0]
+          v(RCX) = IA32_TSC_AUX[31..0]
         },
 
         // 0F 01 C1: VMCALL (SDM Vol.3C §31.2.6)
@@ -1701,7 +1701,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // 1 and bits 63:32 are reserved.  Exists with WAITPKG.
         if ~(has_waitpkg) then raise_GP0();
         if msr_val[63..32] != zeros() | msr_val[1] == bitone then raise_GP0();
-        __wrmsr(ecx, msr_val)
+        msr_write(ecx, msr_val)
       } else if ecx == 0x000001C4 | ecx == 0x000001C5 then {
         // IA32_XFD (1C4H) and IA32_XFD_ERR (1C5H), SDM Vol.1 §13.14
         // p.13-27: exist with XFD (CPUID.0DH.01H:EAX[4]); "Bit i of either
@@ -1721,7 +1721,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // VMX capability MSRs are read-only — #GP(0) on write
         raise_GP0()
       } else {
-        __wrmsr(ecx, msr_val)
+        msr_write(ecx, msr_val)
       }
     },
 
@@ -1786,7 +1786,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // components supported)
         0x00000DA0 => { if ~(has_xsaves) then raise_GP0(); zeros() },
         // IA32_UMWAIT_CONTROL exists with WAITPKG; the value written, 0 at reset
-        0x000000E1 => { if ~(has_waitpkg) then raise_GP0(); __rdmsr(ecx) },
+        0x000000E1 => { if ~(has_waitpkg) then raise_GP0(); msr_read(ecx) },
         // IA32_XFD and IA32_XFD_ERR exist with XFD
         0x000001C4 => { if ~(has_xfd) then raise_GP0(); IA32_XFD },
         0x000001C5 => { if ~(has_xfd) then raise_GP0(); IA32_XFD_ERR },
@@ -1815,7 +1815,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         0x00000490 => VMX_TRUE_ENTRY_CTLS,
         0x00000491 => 0x0000000000000001, // VMX_VMFUNC: EPTP switching
         0x00000492 => 0x0000000000000000, // VMX_PROCBASED_CTLS3: no tertiary controls
-        _ => __rdmsr(ecx),
+        _ => msr_read(ecx),
       };
       v(RAX) = msr[31..0];
       v(RDX) = msr[63..32]
@@ -2596,7 +2596,7 @@ function dispatch_2byte_gpr(op, pfx) = {
               // (66H and REX.W) do not affect the behavior", so the
               // destination is r64 in 64-bit mode and r32 otherwise.
               if ~(has_rdpid) then raise_UD();
-              let aux : dword = __rdmsr(0xC0000103)[31..0];
+              let aux : dword = IA32_TSC_AUX[31..0];
               if cur_mode == LongMode then v(r) = zero_extend(64, aux) else v(r) = aux
             } else {
               // /7 mod=11: NFx RDSEED r16/r32/r64

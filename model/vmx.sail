@@ -446,7 +446,7 @@ function check_vmentry_guest_state() = {
   let pend = vmcs.guest_pending_dbg_exc;
   if (pend & 0xFFFFFFFFFFFFAFF0) != zeros() then return false;
   if sti_blk | movss_blk | activity == 0x00000001 then {
-    let debugctl : qword = if load_debug then vmcs.guest_debugctl else __rdmsr(0x000001D9);
+    let debugctl : qword = if load_debug then vmcs.guest_debugctl else IA32_DEBUGCTL;
     let single_step : bool = rflags[8] == 0b1 & debugctl[1] == 0b0;
     if (pend[14] == 0b1) != single_step then return false
   };
@@ -534,7 +534,7 @@ function vm_exit_msr_load() = {
       0xC0000100 => SegCache[FS].seg_base = msr_val,
       0xC0000101 => SegCache[GS].seg_base = msr_val,
       0xC0000102 => KERNEL_GS_BASE = msr_val,
-      _ => __wrmsr(msr_idx, msr_val),
+      _ => msr_write(msr_idx, msr_val),
     };
     msr_off = msr_off + 16;
     msr_rem = msr_rem - 1
@@ -559,11 +559,11 @@ function vm_exit_load_host(reason, qual) = {
   __tlb_flush();
   CR4 = vmcs.host_cr4 | VMX_CR4_FIXED0;
   DR7 = 0x0000000000000400;
-  __wrmsr(0x000001D9, zeros());
-  __wrmsr(0x00000174, zero_extend(vmcs.host_sysenter_cs));
-  __wrmsr(0x00000175, vmcs.host_sysenter_esp);
-  __wrmsr(0x00000176, vmcs.host_sysenter_eip);
-  if vmcs.exit_controls[19] == 0b1 then __wrmsr(0x00000277, vmcs.host_pat);
+  IA32_DEBUGCTL = zeros();
+  IA32_SYSENTER_CS = zero_extend(vmcs.host_sysenter_cs);
+  IA32_SYSENTER_ESP = vmcs.host_sysenter_esp;
+  IA32_SYSENTER_EIP = vmcs.host_sysenter_eip;
+  if vmcs.exit_controls[19] == 0b1 then IA32_PAT = vmcs.host_pat;
   // Without "load IA32_EFER", LMA and LME follow the host address-space
   // size.
   if vmcs.exit_controls[21] == 0b1 then EFER = vmcs.host_efer
@@ -717,12 +717,12 @@ function vm_entry(is_launch) = {
   CR4 = vmcs.guest_cr4;
   if vmcs.entry_controls[2] == 0b1 then {
     DR7 = vmcs.guest_dr7;
-    __wrmsr(0x000001D9, vmcs.guest_debugctl)
+    IA32_DEBUGCTL = vmcs.guest_debugctl
   };
-  __wrmsr(0x00000174, zero_extend(vmcs.guest_sysenter_cs));
-  __wrmsr(0x00000175, vmcs.guest_sysenter_esp);
-  __wrmsr(0x00000176, vmcs.guest_sysenter_eip);
-  if vmcs.entry_controls[14] == 0b1 then __wrmsr(0x00000277, vmcs.guest_pat);
+  IA32_SYSENTER_CS = zero_extend(vmcs.guest_sysenter_cs);
+  IA32_SYSENTER_ESP = vmcs.guest_sysenter_esp;
+  IA32_SYSENTER_EIP = vmcs.guest_sysenter_eip;
+  if vmcs.entry_controls[14] == 0b1 then IA32_PAT = vmcs.guest_pat;
   // Without "load IA32_EFER", LMA and LME follow "IA-32e mode guest"
   if vmcs.entry_controls[15] == 0b1 then EFER = vmcs.guest_efer
   else {
@@ -866,7 +866,7 @@ function vm_entry(is_launch) = {
         0xC0000100 => SegCache[FS].seg_base = msr_val,
         0xC0000101 => SegCache[GS].seg_base = msr_val,
         0xC0000102 => KERNEL_GS_BASE = msr_val,
-        _ => __wrmsr(msr_idx, msr_val),
+        _ => msr_write(msr_idx, msr_val),
       };
       msr_off = msr_off + 16;
       msr_rem = msr_rem - 1
@@ -951,7 +951,7 @@ function vm_exit_msr_store() = {
       0xC0000100 => SegCache[FS].seg_base,
       0xC0000101 => SegCache[GS].seg_base,
       0xC0000102 => KERNEL_GS_BASE,
-      _ => __rdmsr(msr_idx),
+      _ => msr_read(msr_idx),
     };
     phys_write(64, entry_addr + 8, msr_val);
     msr_off = msr_off + 16;
@@ -990,13 +990,13 @@ function complete_vm_exit(reason, qual) = {
   // controls; the SYSENTER MSRs always (SDM §28.3.1).
   if vmcs.exit_controls[2] == 0b1 then {
     vmcs.guest_dr7 = DR7;
-    vmcs.guest_debugctl = __rdmsr(0x000001D9)
+    vmcs.guest_debugctl = IA32_DEBUGCTL
   };
-  if vmcs.exit_controls[18] == 0b1 then vmcs.guest_pat = __rdmsr(0x00000277);
+  if vmcs.exit_controls[18] == 0b1 then vmcs.guest_pat = IA32_PAT;
   if vmcs.exit_controls[20] == 0b1 then vmcs.guest_efer = EFER;
-  vmcs.guest_sysenter_cs = __rdmsr(0x00000174)[31..0];
-  vmcs.guest_sysenter_esp = __rdmsr(0x00000175);
-  vmcs.guest_sysenter_eip = __rdmsr(0x00000176);
+  vmcs.guest_sysenter_cs = IA32_SYSENTER_CS[31..0];
+  vmcs.guest_sysenter_esp = IA32_SYSENTER_ESP;
+  vmcs.guest_sysenter_eip = IA32_SYSENTER_EIP;
 
   // VMX_MISC[5]: the "IA-32e mode guest" entry control receives EFER.LMA.
   vmcs.entry_controls[9] = EFER[10];

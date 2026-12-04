@@ -1246,3 +1246,60 @@ register vmx_tpr_below_pending : bool = false
 // =========================================================================
 
 register a20_enabled : bool = false
+
+// =========================================================================
+// Model-specific registers the instructions use
+//
+// The fast system call MSRs (SDM Vol.3A §5.8.7-8), IA32_TSC_AUX (RDTSCP,
+// RDPID), IA32_UMWAIT_CONTROL, IA32_PAT and IA32_DEBUGCTL are processor
+// state: they are registers of the model, so that what SYSCALL, SYSENTER
+// and the rest do follows from what WRMSR wrote.  Every other MSR is the
+// environment's (__rdmsr/__wrmsr), for which a proof assumes nothing.
+// IA32_PAT has its power-up value (SDM Vol.3A §13.12.4), the rest 0.
+// =========================================================================
+
+register IA32_STAR : qword = zeros()
+register IA32_LSTAR : qword = zeros()
+register IA32_CSTAR : qword = zeros()
+register IA32_FMASK : qword = zeros()
+register IA32_SYSENTER_CS : qword = zeros()
+register IA32_SYSENTER_ESP : qword = zeros()
+register IA32_SYSENTER_EIP : qword = zeros()
+register IA32_TSC_AUX : qword = zeros()
+register IA32_UMWAIT_CONTROL : qword = zeros()
+register IA32_PAT : qword = 0x0007040600070406
+register IA32_DEBUGCTL : qword = zeros()
+
+// An MSR's value, from its register when the model has one.
+val msr_read : dword -> qword
+function msr_read(idx) = match idx {
+  0xC0000081 => IA32_STAR,
+  0xC0000082 => IA32_LSTAR,
+  0xC0000083 => IA32_CSTAR,
+  0xC0000084 => IA32_FMASK,
+  0x00000174 => IA32_SYSENTER_CS,
+  0x00000175 => IA32_SYSENTER_ESP,
+  0x00000176 => IA32_SYSENTER_EIP,
+  0xC0000103 => IA32_TSC_AUX,
+  0x000000E1 => IA32_UMWAIT_CONTROL,
+  0x00000277 => IA32_PAT,
+  0x000001D9 => IA32_DEBUGCTL,
+  _ => __rdmsr(idx),
+}
+
+// Write an MSR, into its register when the model has one.
+val msr_write : (dword, qword) -> unit
+function msr_write(idx, v) = match idx {
+  0xC0000081 => IA32_STAR = v,
+  0xC0000082 => IA32_LSTAR = v,
+  0xC0000083 => IA32_CSTAR = v,
+  0xC0000084 => IA32_FMASK = v,
+  0x00000174 => IA32_SYSENTER_CS = v,
+  0x00000175 => IA32_SYSENTER_ESP = v,
+  0x00000176 => IA32_SYSENTER_EIP = v,
+  0xC0000103 => IA32_TSC_AUX = v,
+  0x000000E1 => IA32_UMWAIT_CONTROL = v,
+  0x00000277 => IA32_PAT = v,
+  0x000001D9 => IA32_DEBUGCTL = v,
+  _ => __wrmsr(idx, v),
+}
