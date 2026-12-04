@@ -698,6 +698,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] MOV CR exits: CR3-load (with CR3-target values), CR3-store, CR8-load, CR8-store, with the full exit qualification — vmx.sail vmx_exit_if_cr_write/vmx_exit_if_cr_read
 - [x] CR0/CR4 guest/host masks and read shadows: MOV to CR0/CR4, CLTS and LMSW exit when they would change a host-owned bit's shadow value, otherwise leave host-owned bits unmodified; MOV from CR0/CR4 and SMSW read the shadow; VMX fixed bits enforced on MOV to CR0/CR4 in VMX operation — vmx.sail
 - [x] Use TPR shadow: CR8 accesses go to VTPR on the virtual-APIC page, trap-like TPR-below-threshold VM exit, VM-entry checks — vmx.sail write_vtpr, fetch_execute.sail
+- [x] EPT misconfigurations (SDM §29.3.3.1): write without read, bits 51:MAXPHYADDR, bits 7:3 of a non-leaf entry, memory type 2/3/7, large-page reserved bits — VM exit 49 (paging.sail `ept_misconfigured`)
 - [x] VMCS data in memory (SDM §25.2, §25.11): active VMCSs other than the current one are kept in 4 on-processor slots (VMPTRLD does not write the previous VMCS back; VMCLEAR does); the memory format is masked byte-wise with the unspecified `vmcs_format_key`, so a cleared region's bytes are arbitrary but VMCLEAR→VMPTRLD round-trips — vmx_vmcs.sail
 - [x] VM-entry checks (SDM §27.2-27.3): controls against the TRUE capability MSRs (constants in vmx.sail, also returned by RDMSR 0x480-0x491), host state, guest state including segments, interruptibility and activity state, VMCS link pointer, event injection — vmx.sail check_vmentry_*
 - [x] Exception bitmap with interruption types: hardware exceptions, INT1, INT3 and INTO (not INT n, interrupts or injected events), #PF error-code mask/match, #PF/#DB exits leave CR2/DR6/DR7 unchanged and report the address/bits; IDT-vectoring information — interrupts.sail deliver_exception_fuel
@@ -918,10 +919,12 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] 5-level paging (PML5, when CR4.LA57 = 1) — 5-level paging not targeted; 4-level paging sufficient for Linux boot
 - [x] 4KB pages — verified: level 0 leaf, offset[11:0]
 - [x] 2MB large pages (PS bit in PDE) — verified: level 1 leaf with PS=1, offset[20:0]
-- [x] 1GB huge pages (PS bit in PDPTE) — verified: level 2 leaf with PS=1, offset[29:0]
+- [x] 1GB huge pages (PS bit in PDPTE) — verified: level 2 leaf with PS=1, offset[29:0]; with `has_page1gb` (CPUID.80000001H:EDX[26]), else PS in a PDPTE is reserved
 - [x] Page table entry format (P, R/W, U/S, PWT, PCD, A, D, PS, G, NX) — verified: P, R/W, U/S, A, D, PS, NX checked
-- [x] CR3 (page-directory base register) — verified: used in translate_addr, masked to PPN
-- [x] PCID (process-context identifiers, CR4.PCIDE) — cached entries are tagged with the PCID; MOV to CR3 bit 63 keeps them
+- [x] Reserved bits (#PF with RSVD) — paging.sail `pte_reserved`: bits 51:MAXPHYADDR (62:MAXPHYADDR with PAE paging), XD without EFER.NXE, PS in a PML5E/PML4E, large-page bits 29:13 and 20:13, and PSE-36 bits of 4 MB pages; MAXPHYADDR is the `maxphyaddr` register (CPUID.80000008H, default 39)
+- [x] PAE PDPTE registers — loaded by MOV to CR3, MOV to CR0/CR4 changing CD/NW/PG/PAE/PGE/PSE/SMEP, VM entry (the guest-PDPTE fields with EPT), VM exit and RSM; a reserved bit is #GP(0) or, as the model also admits, an RSVD #PF at use; the walk may also reread the PDPTE from memory (AMD nested paging). A host PDPTE failure at VM exit is a VMX abort, which is not modeled
+- [x] CR3 (page-directory base register) — verified: used in translate_addr, masked to PPN; in IA-32e mode bits 63:52 are #GP(0), bits 51:MAXPHYADDR #GP(0) or accepted
+- [x] PCID (process-context identifiers, CR4.PCIDE) — cached entries are tagged with the PCID; MOV to CR3 bit 63 keeps them; setting CR4.PCIDE is #GP(0) without `has_pcid`, outside IA-32e mode or with CR3[11:0] ≠ 0
 - [x] TLBs and paging-structure caches — nondeterministic (paging.sail `ptc`): walks may use any entry not yet invalidated as the SDM requires, and fills, also speculative ones, happen at will; EPT entries and VPIDs likewise
 - [x] NX (no-execute) bit support (IA32_EFER.NXE) — verified: XD bit[63] checked when EFER.NXE=1
 - [N/A] SMEP (CR4.SMEP — supervisor can't execute user pages) — access control checks not fully modeled; Linux boots with noapic/nolapic

@@ -882,6 +882,7 @@ TEST(paging_pae_identity_2mb) {
 
   // PD[0] = 2MB page, identity-mapped (PS=1, P+RW)
   model.phys_mem.write64(pd_addr + 0 * 8, 0x0000000000000083ULL);
+  model.zload_pdptes(model.zCR3);
 
   model.phys_mem.write32(0x100010, 0x12345678);
 
@@ -913,6 +914,7 @@ TEST(paging_pae_4kb) {
   // PT entries: identity map first 2MB
   for (u32 i = 0; i < 512; i++)
     model.phys_mem.write64(pt_addr + i * 8, ((u64)i << 12) | 0x03ULL);
+  model.zload_pdptes(model.zCR3);
 
   model.phys_mem.write32(0x100010, 0xABCD0000);
 
@@ -923,6 +925,180 @@ TEST(paging_pae_4kb) {
   ASSERT_EQ((u64)model.zGPR.data[0], 0xABCD0000UL);
 
   model.model_fini();
+}
+
+
+// 4-level paging identity-mapping 0-14 MB with 2 MB pages, but PD[7]
+// (0xE00000) gets `pde`.  EDI = 0xE00000.
+static void init_rsvd_4level(x86::Model &model, u64 pde) {
+  init_model(model);
+  model.zCR3 = 0x10000;
+  model.phys_mem.write64(0x10000, 0x11000 | 0x03);
+  model.phys_mem.write64(0x11000, 0x12000 | 0x03);
+  for (u64 j = 0; j < 7; j++)
+    model.phys_mem.write64(0x12000 + j * 8, (j << 21) | 0x83);
+  model.phys_mem.write64(0x12000 + 7 * 8, pde);
+  model.zGPR.data[7] = 0xE00000;
+}
+
+TEST(reserved_bits_fault) {
+  // A reserved bit in a present entry is a #PF with P and RSVD set (SDM
+  // Vol.3A §4.7): a physical-address bit at or above MAXPHYADDR, XD
+  // without IA32_EFER.NXE, bits 20:13 of a 2-MByte page, and PS in a PDPTE
+  // without 1-GByte pages.
+  struct { u64 pde; bool nxe; } cases[] = {
+    {0xE00083, true},                   // valid
+    {0xE00083 | (1ULL << 39), true},    // bit MAXPHYADDR
+    {0xE00083 | (1ULL << 51), true},    // bit 51
+    {0xE00083 | (1ULL << 52), true},    // bit 52: ignored
+    {0xE00083 | (1ULL << 63), false},   // XD without NXE
+    {0xE00083 | (1ULL << 13), true},    // bit 13 of a 2-MByte page
+  };
+  for (auto &c : cases) {
+    x86::Model model;
+    init_rsvd_4level(model, c.pde);
+    if (!c.nxe) model.zEFER &= ~(1ULL << 11);
+    model.phys_mem.write32(0xE00000, 0x5A5A5A5A);
+    u8 code[] = { 0x8B, 0x07, 0xF4 };  // mov eax, [rdi]; hlt
+    int kind = run_code(model, 0x100000, code, sizeof(code));
+    bool rsvd = (c.pde & ((0x1FFFULL << 39) | (1ULL << 13))) != 0 || !c.nxe;
+    if (rsvd) {
+      ASSERT_EQ(kind, RUN_FAULTED);
+      ASSERT_EQ((u64)model.zfault_vector, 14UL);
+      ASSERT_EQ((u64)model.zfault_error_code, 0x9UL);
+      ASSERT_EQ((u64)model.zCR2, 0xE00000UL);
+    } else {
+      ASSERT_EQ(kind, RUN_HALTED);
+      ASSERT_EQ((u64)model.zGPR.data[0], 0x5A5A5A5AUL);
+    }
+    model.model_fini();
+  }
+  // PS in a PDPTE is reserved without 1-GByte pages.
+  for (bool page1gb : {true, false}) {
+    x86::Model model;
+    init_model(model);
+    model.zhas_page1gb = page1gb;
+    model.zCR3 = 0x10000;
+    model.phys_mem.write64(0x10000, 0x11000 | 0x03);
+    model.phys_mem.write64(0x11000, 0x83);
+    u8 code[] = { 0xF4 };
+    int kind = run_code(model, 0x100000, code, sizeof(code));
+    ASSERT_EQ(kind, page1gb ? RUN_HALTED : RUN_FAULTED);
+    if (!page1gb) ASSERT_EQ((u64)model.zfault_error_code, 0x19UL);
+    model.model_fini();
+  }
+}
+
+TEST(paging_32bit_4mb_pse36) {
+  // A 4-MByte page takes physical-address bits 39:32 from PDE bits 20:13
+  // (PSE-36); bit 21, and bits at or above MAXPHYADDR, are reserved.
+  x86::Model model;
+  init_model_32(model);
+  model.zCR3 = 0x10000;
+  model.phys_mem.write32(0x10000, 0x83);                        // 0-4 MB
+  model.phys_mem.write32(0x10000 + 4, 0x83 | (1u << 13));       // 4 GB
+  model.phys_mem.write32(0x10000 + 8, 0x83 | (1u << 21));       // bit 21
+  model.phys_mem.write32(0x10000 + 12, 0x83 | (0x80u << 13));   // PA bit 39
+  // The translation of 0x400000 is 0x100000000: outside RAM, so test the
+  // address directly.
+  ASSERT_EQ((u64)model.ztranslate_addr(0x400123, x86::zPT_Read), 0x100000123UL);
+  model.zGPR.data[7] = 0x800000;
+  u8 code[] = { 0x8B, 0x07, 0xF4 };
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_FAULTED);
+  ASSERT_EQ((u64)model.zfault_error_code, 0x9UL);
+  model.zGPR.data[7] = 0xC00000;
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_FAULTED);
+  ASSERT_EQ((u64)model.zfault_error_code, 0x9UL);
+  model.model_fini();
+}
+
+// PAE paging: PDPT at 0x10000 with PDPTE[0] -> PD at 0x11000, which
+// identity-maps 0-4 MB with 2 MB pages; a second PD at 0x12000 maps
+// 2-4 MB onto 4-6 MB instead.
+static void init_pae(x86::Model &model) {
+  init_model_32(model);
+  model.zCR4 |= 1UL << 5;
+  model.zCR3 = 0x10000;
+  model.phys_mem.write64(0x10000, 0x11000 | 0x01);
+  model.phys_mem.write64(0x11000, 0x83);
+  model.phys_mem.write64(0x11008, 0x200083);
+  model.phys_mem.write64(0x12000, 0x83);
+  model.phys_mem.write64(0x12008, 0x400083);
+  model.zload_pdptes(model.zCR3);
+  model.phys_mem.write32(0x200800, 0x11111111);
+  model.phys_mem.write32(0x400800, 0x22222222);
+  model.zGPR.data[7] = 0x200800;  // EDI: the address
+  model.zGPR.data[6] = 0x10000;   // ESI: PDPTE[0]
+}
+
+TEST(pae_pdptes_loaded_with_cr3) {
+  // PAE paging uses the PDPTEs loaded by MOV to CR3 (SDM Vol.3A §4.4.1):
+  // a change to the PDPT takes effect at the next load.
+  x86::Model model;
+  init_pae(model);
+  model.zGPR.data[1] = 0x12001;
+  u8 code[] = {
+    0x89, 0x0E,        // mov [esi], ecx: PDPTE[0] -> second PD
+    0x8B, 0x07,        // mov eax, [edi]
+    0x0F, 0x20, 0xDD,  // mov ebp, cr3
+    0x0F, 0x22, 0xDD,  // mov cr3, ebp
+    0x8B, 0x1F,        // mov ebx, [edi]
+    0xF4,
+  };
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ((u64)model.zGPR.data[0], 0x11111111UL);
+  ASSERT_EQ((u64)model.zGPR.data[3], 0x22222222UL);
+  model.model_fini();
+}
+
+TEST(pae_pdpte_reserved_gp) {
+  // A reserved bit in a present PDPTE makes MOV to CR3 #GP(0), CR3
+  // unchanged.  The PDPT at 0x13000 has bit 1 set in PDPTE[3].
+  x86::Model model;
+  init_pae(model);
+  model.phys_mem.write64(0x13000, 0x11000 | 0x01);
+  model.phys_mem.write64(0x13018, 0x11000 | 0x03);
+  model.zGPR.data[5] = 0x13000;
+  u8 code[] = { 0x0F, 0x22, 0xDD, 0xF4 };  // mov cr3, ebp; hlt
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_FAULTED);
+  ASSERT_EQ((u64)model.zfault_vector, 13UL);
+  ASSERT_EQ((u64)model.zCR3, 0x10000UL);
+  model.model_fini();
+}
+
+TEST(cr_write_gp_checks) {
+  // #GP(0): CR3 bits above MAXPHYADDR in IA-32e mode; setting CR4.PCIDE
+  // with CR3[11:0] nonzero; setting CR0.PG with EFER.LME and CR4.PAE clear.
+  {
+    x86::Model model;
+    init_rsvd_4level(model, 0xE00083);
+    model.zGPR.data[0] = 0x10000 | (1ULL << 40);
+    u8 code[] = { 0x0F, 0x22, 0xD8, 0xF4 };  // mov cr3, rax
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_FAULTED);
+    ASSERT_EQ((u64)model.zfault_vector, 13UL);
+    model.model_fini();
+  }
+  for (u64 pcid : {0, 1}) {
+    x86::Model model;
+    init_rsvd_4level(model, 0xE00083);
+    model.zCR3 |= pcid;
+    model.zGPR.data[0] = model.zCR4 | (1UL << 17);
+    u8 code[] = { 0x0F, 0x22, 0xE0, 0xF4 };  // mov cr4, rax
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)),
+              pcid ? RUN_FAULTED : RUN_HALTED);
+    model.model_fini();
+  }
+  {
+    x86::Model model;
+    init_model_32(model);
+    model.zCR0 &= ~(1UL << 31);
+    model.zEFER = 1UL << 8;
+    model.zGPR.data[0] = model.zCR0 | (1UL << 31);
+    u8 code[] = { 0x0F, 0x22, 0xC0, 0xF4 };  // mov cr0, eax
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_FAULTED);
+    ASSERT_EQ((u64)model.zfault_vector, 13UL);
+    model.model_fini();
+  }
 }
 
 // =========================================================================
@@ -1083,6 +1259,11 @@ int main() {
   // PAE paging tests
   run_test_paging_pae_identity_2mb();
   run_test_paging_pae_4kb();
+  run_test_reserved_bits_fault();
+  run_test_paging_32bit_4mb_pse36();
+  run_test_pae_pdptes_loaded_with_cr3();
+  run_test_pae_pdpte_reserved_gp();
+  run_test_cr_write_gp_checks();
 
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

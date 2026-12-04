@@ -1467,6 +1467,55 @@ TEST(vm86_guest_segment_checks) {
   model.model_fini();
 }
 
+
+TEST(ept_misconfig_exit) {
+  // An EPT leaf with memory type 2 is a misconfiguration (SDM Vol.3C
+  // §29.3.3.1): the guest's first fetch exits with reason 49.
+  x86::Model model;
+  init_vmx_model(model);
+  setup_vm86_guest(model);
+  model.phys_mem.write64(EPT_PDPT, (2 << 3) | 0x80 | 7);
+  static const u8 launch[] = {0x0f, 0x01, 0xc2};
+  model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
+  model.zRIP = CODE_ADDR;
+  model.zsystem_state = x86::zSysRunning;
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, true);
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, false);
+  ASSERT_EQ((u64)model.zvmcs.zexit_reason, 49UL);
+  ASSERT_EQ((u64)model.zvmcs.zguest_physical_address, 0x20100UL);
+  model.model_fini();
+}
+
+TEST(pae_guest_pdptes_from_vmcs) {
+  // With EPT, VM entry of a guest using PAE paging loads the PDPTEs from
+  // the guest-PDPTE fields; a reserved bit fails it with exit
+  // qualification 2 (SDM Vol.3C §27.3.1.6, §27.8).
+  for (u64 pdpte : {0x1003ULL, 0x1001ULL}) {
+    x86::Model model;
+    init_vmx_model(model);
+    setup_vm86_guest(model);
+    model.zvmcs.zguest_cr0 = 0x80000021;
+    model.zvmcs.zguest_cr4 = 0x2020;
+    model.zvmcs.zguest_pdpte.data[0] = pdpte;
+    static const u8 launch[] = {0x0f, 0x01, 0xc2};
+    model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
+    model.zRIP = CODE_ADDR;
+    model.zsystem_state = x86::zSysRunning;
+    model.zstep(UNIT);
+    if (pdpte & 2) {
+      ASSERT_EQ(model.zin_vmx_non_root, false);
+      ASSERT_EQ((u64)model.zvmcs.zexit_reason, 0x80000021UL);
+      ASSERT_EQ((u64)model.zvmcs.zexit_qualification, 2UL);
+    } else {
+      ASSERT_EQ(model.zin_vmx_non_root, true);
+      ASSERT_EQ((u64)model.zpae_pdpte.data[0], pdpte);
+    }
+    model.model_fini();
+  }
+}
+
 // =========================================================================
 // Test: outside 64-bit mode VMREAD/VMWRITE use 32-bit operands
 // =========================================================================
@@ -1565,6 +1614,8 @@ int main() {
   run_test_vm_entry_exit_flush_tlb();
   run_test_vm86_guest_entry_and_exit();
   run_test_vm86_guest_segment_checks();
+  run_test_ept_misconfig_exit();
+  run_test_pae_guest_pdptes_from_vmcs();
   run_test_vmread_vmwrite_32bit();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

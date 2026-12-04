@@ -77,7 +77,7 @@ function litmus_init() = {
   GPR[11] = r11;
   // The VMCS memory format is unspecified; no test reads a VMCS region's
   // data, and a symbolic mask makes every field VMPTRLD loads symbolic.
-  foreach (i from 0 to 727) vmcs_format_key[i] = 0x00
+  foreach (i from 0 to 759) vmcs_format_key[i] = 0x00
 }
 
 val litmus_finish : unit -> unit

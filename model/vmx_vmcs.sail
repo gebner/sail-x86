@@ -67,6 +67,10 @@ function vmcs_read_field(encoding) = {
     0x00002802 => Some(vmcs.guest_debugctl),
     0x00002804 => Some(vmcs.guest_pat),
     0x00002806 => Some(vmcs.guest_efer),
+    0x0000280A => Some(vmcs.guest_pdpte[0]),
+    0x0000280C => Some(vmcs.guest_pdpte[1]),
+    0x0000280E => Some(vmcs.guest_pdpte[2]),
+    0x00002810 => Some(vmcs.guest_pdpte[3]),
 
     // --- 64-bit host-state fields ---
     0x00002C00 => Some(vmcs.host_pat),
@@ -235,6 +239,10 @@ function vmcs_write_field(encoding, value) = {
     0x00002802 => { vmcs.guest_debugctl = value; true },
     0x00002804 => { vmcs.guest_pat = value; true },
     0x00002806 => { vmcs.guest_efer = value; true },
+    0x0000280A => { vmcs.guest_pdpte[0] = value; true },
+    0x0000280C => { vmcs.guest_pdpte[1] = value; true },
+    0x0000280E => { vmcs.guest_pdpte[2] = value; true },
+    0x00002810 => { vmcs.guest_pdpte[3] = value; true },
 
     // --- 64-bit host-state fields ---
     0x00002C00 => { vmcs.host_pat = value; true },
@@ -367,7 +375,7 @@ function vmcs_write_field(encoding, value) = {
 val vmcs_key_byte : (qword, qword) -> byte
 function vmcs_key_byte(pa, addr) = {
   let off = unsigned(addr - pa);
-  assert(0 <= off & off < 728, "VMCS image offset");
+  assert(0 <= off & off < 760, "VMCS image offset");
   vmcs_format_key[off]
 }
 
@@ -540,7 +548,11 @@ function vmcs_serialize(pa, d) = {
   vmcs_put(64, pa, base + 688, d.host_pat);
   vmcs_put(64, pa, base + 696, d.ept_pointer);
   vmcs_put(64, pa, base + 704, d.vm_function_controls);
-  vmcs_put(64, pa, base + 712, d.eptp_list_address)
+  vmcs_put(64, pa, base + 712, d.eptp_list_address);
+  vmcs_put(64, pa, base + 720, d.guest_pdpte[0]);
+  vmcs_put(64, pa, base + 728, d.guest_pdpte[1]);
+  vmcs_put(64, pa, base + 736, d.guest_pdpte[2]);
+  vmcs_put(64, pa, base + 744, d.guest_pdpte[3])
 }
 
 val vmcs_deserialize : qword -> unit
@@ -692,7 +704,11 @@ function vmcs_deserialize(pa) = {
   vmcs.host_pat = vmcs_get(64, pa, base + 688);
   vmcs.ept_pointer = vmcs_get(64, pa, base + 696);
   vmcs.vm_function_controls = vmcs_get(64, pa, base + 704);
-  vmcs.eptp_list_address = vmcs_get(64, pa, base + 712)
+  vmcs.eptp_list_address = vmcs_get(64, pa, base + 712);
+  vmcs.guest_pdpte[0] = vmcs_get(64, pa, base + 720);
+  vmcs.guest_pdpte[1] = vmcs_get(64, pa, base + 728);
+  vmcs.guest_pdpte[2] = vmcs_get(64, pa, base + 736);
+  vmcs.guest_pdpte[3] = vmcs_get(64, pa, base + 744)
 }
 
 // =========================================================================

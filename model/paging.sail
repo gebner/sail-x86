@@ -260,6 +260,38 @@ function ept_violation(gpa, qual) = {
   exit()
 }
 
+// EPT misconfiguration: invalidates like an EPT violation (SDM Vol.3C
+// §29.4.3.1).  The exit qualification is not defined.
+val ept_misconfig : forall ('a : Type). qword -> 'a
+function ept_misconfig(gpa) = {
+  if ~(ptc_speculating) then
+    ptc_invalidate({ ptc_sel_ept() with
+                     sel_ep4ta = Some(ptc_cur_ep4ta()), sel_addr = Some(gpa) });
+  vmcs.guest_physical_address = gpa;
+  vmcs.exit_instr_length = 0x00000000;
+  let qual : qword = undefined;
+  throw VMExit(VMEXIT_EPT_MISCONFIG, qual);
+  exit()
+}
+
+// A present EPT entry at `level` that is misconfigured (SDM Vol.3C
+// §29.3.3.1, Tables 29-1 to 29-6): write without read; a bit set in
+// 51:MAXPHYADDR; bits 7:3 of an entry that references another table;
+// memory type 2, 3 or 7 in a leaf; bits 29:12 of a 1-GByte and bits 20:12
+// of a 2-MByte page.
+val ept_misconfigured : (range(0, 4), qword) -> bool
+function ept_misconfigured(level, epte) = {
+  let m : range(36, 52) = maxphyaddr;
+  let leaf : bool = level == 0 | ((level == 1 | level == 2) & epte[7] == 0b1);
+  let mt : bits(3) = epte[5..3];
+  (epte[1] == 0b1 & epte[0] == 0b0)
+  | (epte & sail_shiftleft(ones() : qword, m) & 0x000FFFFFFFFFFFFF) != zeros()
+  | (~(leaf) & epte[7..3] != 0b00000)
+  | (leaf & (mt == 0b010 | mt == 0b011 | mt == 0b111))
+  | (level == 2 & leaf & (epte & 0x000000003FFFF000) != zeros())
+  | (level == 1 & leaf & (epte & 0x00000000001FF000) != zeros())
+}
+
 // Walk the EPT page table hierarchy from `level` (3 = PML4).  Reads the
 // entries with mem_read_event directly (not phys_read), as phys_read calls
 // ept_translate.  `rwx` holds the permissions of the levels above; a walk
@@ -278,6 +310,8 @@ function ept_walk(gpa, access, table_base, level, rwx, cached) = {
 
   // R/W/X (bits 2:0) all zero: entry not present
   if epte[2..0] == 0b000 then ept_violation(gpa, ept_violation_qual(access, rights));
+  // A cached entry was checked when it was filled.
+  if fresh & ept_misconfigured(level, epte) then ept_misconfig(gpa);
 
   // Leaf: level 0, or a large page (PS = bit 7) at level 1 or 2
   let is_leaf : bool = level == 0 | ((level == 1 | level == 2) & epte[7] == 0b1);
@@ -454,8 +488,8 @@ function page_fault(linear, err) = {
 //   PTC_Paging32: 32-bit paging, CR3 → PD (1024 × 4-byte entries,
 //                 linear[31:22]) → PT (linear[21:12]); 4 MB pages with
 //                 CR4.PSE and PDE.PS.
-//   PTC_PAE:      PAE paging, CR3 → PDPT (4 × 8-byte entries,
-//                 linear[31:30]) → PD → PT; 2 MB pages with PDE.PS.  The
+//   PTC_PAE:      PAE paging, PDPTE registers (linear[31:30], see
+//                 pae_pdpte) → PD → PT; 2 MB pages with PDE.PS.  The
 //                 PDPTEs carry no access rights and no accessed flag.
 //   PTC_Paging4:  PML4 → PDPT → PD → PT, 9 bits per level from linear[47:39];
 //   PTC_Paging5:  with PML5 (linear[56:48]) first; 1 GB and 2 MB pages
@@ -466,6 +500,43 @@ function page_fault(linear, err) = {
 // physical address or throws Fault(EXN_PF, error_code).
 // =========================================================================
 
+// Reserved bits of a present paging-structure entry at `level` (SDM
+// Vol.3A §4.3-§4.5, Tables 4-4 to 4-20): a set one is a #PF with RSVD.
+//   32-bit paging: in a 4-MByte PDE, bit 21 and the bits of 20:13 above
+//     PSE-36's physical-address width, min(MAXPHYADDR, 40).
+//   PAE paging: bits 62:MAXPHYADDR; 4-level and 5-level paging: bits
+//     51:MAXPHYADDR.  XD (bit 63) without IA32_EFER.NXE.  PS in a PML5E
+//     and a PML4E; PS in a PDPTE without 1-GByte pages; bits 29:13 of a
+//     1-GByte and bits 20:13 of a 2-MByte page.
+val pte_reserved : (PTCKind, range(0, 4), qword) -> bool
+function pte_reserved(kind, level, pte) = {
+  let m : range(36, 52) = maxphyaddr;
+  if kind == PTC_Paging32 then {
+    if level == 1 & pte[7] == 0b1 & CR4[4] == 0b1 then {
+      let pse36 : range(17, 21) = if m >= 40 then 21 else m - 19;
+      (pte & sail_shiftleft(0x00000000003FE000, pse36 - 13) & 0x00000000003FE000) != zeros()
+    } else false
+  } else {
+    let above : qword = sail_shiftleft(ones() : qword, m)
+                        & (if kind == PTC_PAE then 0x7FFFFFFFFFFFFFFF else 0x000FFFFFFFFFFFFF);
+    let ps : bool = pte[7] == 0b1;
+    (pte & above) != zeros()
+    | (pte[63] == 0b1 & EFER[11] == 0b0)
+    | (level >= 3 & ps)
+    | (level == 2 & ps & (~(has_page1gb) | (pte & 0x000000003FFFE000) != zeros()))
+    | (level == 1 & ps & (pte & 0x00000000001FE000) != zeros())
+  }
+}
+
+// The physical frame of a leaf entry of `kind` at `level`: a 4-MByte page
+// takes bits 39:32 of its address from bits 20:13 (PSE-36).
+val leaf_frame : (PTCKind, range(0, 4), qword) -> qword
+function leaf_frame(kind, level, pte) =
+  if kind == PTC_Paging32 then {
+    if level == 1 then (pte & 0x00000000FFC00000) | sail_shiftleft(zero_extend(pte[20..13]) : qword, 32)
+    else pte & 0x00000000FFFFF000
+  } else pte & 0x000FFFFFFFFFF000
+
 val lin_walk : (PTCKind, qword, PTAccess, qword, range(0, 4), qword, option(ptc_entry)) -> qword
 function lin_walk(kind, linear, access, table_base, level, rights, cached) = {
   let narrow : bool = kind == PTC_Paging32;
@@ -473,7 +544,6 @@ function lin_walk(kind, linear, access, table_base, level, rights, cached) = {
   let fresh : bool = match cached { Some(_) => false, None() => true };
   let pte_addr : qword =
     if narrow then table_base + (((linear >> shift) & 0x00000000000003FF) << 2)
-    else if kind == PTC_PAE & level == 2 then table_base + (((linear >> shift) & 0x0000000000000003) << 3)
     else table_base + (((linear >> shift) & 0x00000000000001FF) << 3);
   let pte : qword = match cached {
     Some(e) => e.ptc_entry,
@@ -484,8 +554,8 @@ function lin_walk(kind, linear, access, table_base, level, rights, cached) = {
 
   if pte[0] == 0b0 then page_fault(linear, mk_pf_error(access, false, false));
 
-  // PS (bit 7) is reserved in a PML5E and a PML4E
-  if (kind == PTC_Paging4 | kind == PTC_Paging5) & level >= 3 & pte[7] == 0b1 then
+  // A cached entry was checked when it was filled.
+  if fresh & pte_reserved(kind, level, pte) then
     page_fault(linear, mk_pf_error(access, true, true));
 
   let is_leaf : bool = match cached {
@@ -498,10 +568,6 @@ function lin_walk(kind, linear, access, table_base, level, rights, cached) = {
   };
   // A cached leaf may come from another paging mode: use its own geometry.
   let mask : qword = match cached { Some(e) => e.ptc_mask, None() => ones() << shift };
-  let frame : qword = match cached {
-    Some(e) => if e.ptc_kind == PTC_Paging32 then 0x00000000FFFFF000 else 0x000FFFFFFFFFF000,
-    None() => if narrow then 0x00000000FFFFF000 else 0x000FFFFFFFFFF000,
-  };
 
   if is_leaf then {
     if ~(check_pte_permissions(combine_rights(rights, pte), access)) then
@@ -513,23 +579,79 @@ function lin_walk(kind, linear, access, table_base, level, rights, cached) = {
       else phys_set_bits_locked(acc_ttw, pte_addr, set)
     };
     if fresh then ptc_fill(kind, level, mask, linear & mask, pte | set, rights, true);
-    (pte & frame & mask) | (linear & ~(mask))
+    let frame : qword = match cached {
+      Some(e) => leaf_frame(e.ptc_kind, e.ptc_level, pte),
+      None() => leaf_frame(kind, level, pte),
+    };
+    (frame & mask) | (linear & ~(mask))
   } else if level > 0 then {
-    let pdpte : bool = kind == PTC_PAE & level == 2;
-    let set : qword = if fresh & ~(pdpte) & pte[5] == 0b0 then 0x0000000000000020 else zeros();
+    let set : qword = if fresh & pte[5] == 0b0 then 0x0000000000000020 else zeros();
     if set != zeros() then {
       if narrow then phys_set_bits_locked(acc_ttw, pte_addr, set[31..0])
       else phys_set_bits_locked(acc_ttw, pte_addr, set)
     };
     if fresh then ptc_fill(kind, level, mask, linear & mask, pte | set, rights, false);
-    let next_rights : qword = if pdpte then rights else combine_rights(rights, pte);
-    lin_walk(kind, linear, access, pte & frame, level - 1, next_rights, None())
+    let table : qword = if narrow then pte & 0x00000000FFFFF000 else pte & 0x000FFFFFFFFFF000;
+    lin_walk(kind, linear, access, table, level - 1, combine_rights(rights, pte), None())
   } else {
     // Unreachable: level 0 is always a leaf
     page_fault(linear, mk_pf_error(access, true, true))
   }
 }
 termination_measure lin_walk(_, _, _, _, level, _, _) = level
+
+// =========================================================================
+// PAE paging: the PDPTE registers (SDM Vol.3A §4.4.1)
+//
+// PAE paging translates through four PDPTEs held in registers: MOV to CR3,
+// and MOV to CR0 or CR4 that modifies CR0.CD, NW or PG, or CR4.PAE, PGE,
+// PSE or SMEP, load them from the PDPT at CR3[31:5] when PAE paging is in
+// use afterwards; so do VM entry and VM exit (vmx.sail) and RSM.  A
+// processor that does not hold them in registers (AMD with nested paging)
+// reads the PDPTE from memory at each walk, which the model also admits.
+// =========================================================================
+
+register pae_pdpte : vector(4, qword) = [zeros(), zeros(), zeros(), zeros()]
+
+// Reserved bits of a present PDPTE: 2:1, 8:5 and 63:MAXPHYADDR (SDM
+// Vol.3A Table 4-8).
+val pdpte_reserved : qword -> bool
+function pdpte_reserved(e) = {
+  let m : range(36, 52) = maxphyaddr;
+  e[0] == 0b1 & (e & (0x00000000000001E6 | sail_shiftleft(ones() : qword, m))) != zeros()
+}
+
+val pdptes_ok : vector(4, qword) -> bool
+function pdptes_ok(v) =
+  ~(pdpte_reserved(v[0]) | pdpte_reserved(v[1]) | pdpte_reserved(v[2]) | pdpte_reserved(v[3]))
+
+// The four PDPTEs of the PDPT that the CR3 value `cr3` points to.
+val read_pdptes : qword -> vector(4, qword)
+function read_pdptes(cr3) = {
+  let base : qword = cr3 & 0x00000000FFFFFFE0;
+  var v : vector(4, qword) = [zeros(), zeros(), zeros(), zeros()];
+  v[0] = phys_read_acc(acc_ttw, base);
+  v[1] = phys_read_acc(acc_ttw, base + 8);
+  v[2] = phys_read_acc(acc_ttw, base + 16);
+  v[3] = phys_read_acc(acc_ttw, base + 24);
+  v
+}
+
+// PAE paging is in use with these CR0, CR4 and IA32_EFER.LMA values.
+val pae_paging : (qword, qword, bits(1)) -> bool
+function pae_paging(cr0, cr4, lma) = cr0[31] == 0b1 & cr4[5] == 0b1 & lma == 0b0
+
+// Load the PDPTEs for MOV to CR0, CR3 or CR4.  The SDM makes a reserved bit
+// in a present PDPTE #GP(0); the model also admits loading it, as a
+// processor that checks a PDPTE only when it uses it does: the use is then
+// a #PF with RSVD.
+val load_pdptes : qword -> unit
+function load_pdptes(cr3) = {
+  let v = read_pdptes(cr3);
+  let lenient : bool = undefined;
+  if ~(pdptes_ok(v)) & ~(lenient) then raise_GP0();
+  pae_pdpte = v
+}
 
 // Translate with the paging mode `kind`, from a cached entry or from CR3.
 val lin_translate : (PTCKind, qword, PTAccess) -> qword
@@ -539,7 +661,16 @@ function lin_translate(kind, linear, access) = {
     Some(e) => lin_walk(kind, linear, access, zeros(), e.ptc_level, e.ptc_rights, Some(e)),
     None() => match kind {
       PTC_Paging5 => lin_walk(kind, linear, access, CR3 & 0x000FFFFFFFFFF000, 4, all_rights, None()),
-      PTC_PAE => lin_walk(kind, linear, access, CR3 & 0x00000000FFFFFFE0, 2, all_rights, None()),
+      PTC_PAE => {
+        let idx : range(0, 3) = unsigned(linear[31..30]);
+        let reread : bool = undefined;
+        let pdpte : qword =
+          if reread then phys_read_acc(acc_ttw, (CR3 & 0x00000000FFFFFFE0) + 8 * idx)
+          else pae_pdpte[idx];
+        if pdpte[0] == 0b0 then page_fault(linear, mk_pf_error(access, false, false));
+        if pdpte_reserved(pdpte) then page_fault(linear, mk_pf_error(access, true, true));
+        lin_walk(kind, linear, access, pdpte & 0x000FFFFFFFFFF000, 1, all_rights, None())
+      },
       PTC_Paging32 => lin_walk(kind, linear, access, CR3 & 0x00000000FFFFF000, 1, all_rights, None()),
       _ => lin_walk(kind, linear, access, CR3 & 0x000FFFFFFFFFF000, 3, all_rights, None()),
     },

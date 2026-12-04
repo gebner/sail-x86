@@ -43,17 +43,17 @@ function vmx_fail(error_number) = match vmcs_ptr {
 val vmx_mode_ok : unit -> bool
 function vmx_mode_ok() = cur_mode == ProtectedMode | cur_mode == LongMode
 
-// VMXON/VMCS region address: 4KB-aligned and within the 39-bit physical
-// address width (CPUID.80000008H:EAX[7:0] = 0x27, IA32_VMX_BASIC[48] = 0).
+// VMXON/VMCS region address: 4KB-aligned and within MAXPHYADDR
+// (IA32_VMX_BASIC[48] = 0).
 val vmx_valid_region_addr : qword -> bool
-function vmx_valid_region_addr(pa) = pa[11..0] == 0x000 & pa[63..39] == zeros()
+function vmx_valid_region_addr(pa) = pa[11..0] == 0x000 & phys_addr_ok(pa)
 
 // EPTP check against IA32_VMX_EPT_VPID_CAP as reported: UC or WB memory
 // type, 4-level walk, no A/D bits, reserved bits clear (SDM §26.2.1.1).
 val valid_eptp : qword -> bool
 function valid_eptp(eptp) =
   (eptp[2..0] == 0b000 | eptp[2..0] == 0b110) & eptp[5..3] == 0b011
-  & eptp[11..6] == zeros() & eptp[63..39] == zeros()
+  & eptp[11..6] == zeros() & phys_addr_ok(eptp)
 
 // =========================================================================
 // VM-Entry Checks (SDM Vol.3C §27.1-27.3)
@@ -117,9 +117,9 @@ val vmx_cr_fixed_ok : (qword, qword, qword) -> bool
 function vmx_cr_fixed_ok(value, fixed0, fixed1) =
   (value & fixed0) == fixed0 & (value & ~(fixed1)) == zeros()
 
-// A physical address within MAXPHYADDR (39 bits).
+// A physical address within MAXPHYADDR.
 val vmx_phys_ok : qword -> bool
-function vmx_phys_ok(pa) = pa[63..39] == zeros()
+function vmx_phys_ok(pa) = phys_addr_ok(pa)
 
 // A VM-exit or VM-entry MSR area: 16-byte aligned, and its last byte
 // within MAXPHYADDR (SDM Vol.3C §27.2.1.2, §27.2.1.3).
@@ -632,6 +632,10 @@ function vm_exit_load_host(reason, qual) = {
   // --- Return to VMX root operation ---
   in_vmx_non_root = false;
   ept_active = false;
+  // A host using PAE paging reloads its PDPTEs from host CR3 (SDM §28.5.4).
+  // A reserved bit in one is a VMX abort, which the model does not have:
+  // the first use of the PDPTE is then a #PF.
+  if pae_paging(CR0, CR4, EFER[10]) then pae_pdpte = read_pdptes(CR3);
   // A VM exit during event delivery ends that delivery: the host starts
   // with no exception being delivered.
   exception_depth = 0;
@@ -688,6 +692,19 @@ function vm_entry(is_launch) = {
   if ~(check_vmentry_link_pointer()) then {
     vm_exit_load_host(0x80000000 | VMEXIT_ENTRY_FAIL_GUEST, 0x0000000000000004);
     return ()
+  };
+  // A guest using PAE paging: its PDPTEs come from the guest-PDPTE fields
+  // with EPT, else from the PDPT at guest CR3.  A reserved bit in a present
+  // one fails VM entry with exit qualification 2 (SDM §27.3.1.6, §27.8).
+  if pae_paging(vmcs.guest_cr0, vmcs.guest_cr4, vmcs.entry_controls[9]) then {
+    let ept : bool = vmcs.primary_proc_controls[31] == 0b1
+                   & vmcs.secondary_proc_controls[1] == 0b1;
+    let pdptes = if ept then vmcs.guest_pdpte else read_pdptes(vmcs.guest_cr3);
+    if ~(pdptes_ok(pdptes)) then {
+      vm_exit_load_host(0x80000000 | VMEXIT_ENTRY_FAIL_GUEST, 0x0000000000000002);
+      return ()
+    };
+    pae_pdpte = pdptes
   };
 
   // --- Load guest control registers and MSRs (SDM §27.3.2.1) ---
@@ -945,6 +962,17 @@ function complete_vm_exit(reason, qual) = {
   vmcs.guest_cr0 = CR0;
   vmcs.guest_cr3 = CR3;
   vmcs.guest_cr4 = CR4;
+  // With EPT, the PDPTEs of a guest using PAE paging; undefined values for
+  // any other guest (SDM §28.3.4).
+  if ept_active then {
+    if pae_paging(CR0, CR4, EFER[10]) then vmcs.guest_pdpte = pae_pdpte
+    else {
+      foreach (i from 0 to 3) {
+        let e : qword = undefined;
+        vmcs.guest_pdpte[i] = e
+      }
+    }
+  };
   // Debug controls, IA32_PAT and IA32_EFER per the "save" VM-exit
   // controls; the SYSENTER MSRs always (SDM §28.3.1).
   if vmcs.exit_controls[2] == 0b1 then {

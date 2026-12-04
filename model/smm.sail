@@ -248,6 +248,8 @@ function exec_rsm() = {
   __tlb_flush();
   EFER = smram_load64(0x7FE0);
   CR4 = smram_load64(0x7E40);
+  // PAE paging reloads the PDPTEs.
+  if pae_paging(CR0, CR4, EFER[10]) then pae_pdpte = read_pdptes(CR3);
 
   // Restore RFLAGS
   let restored_flags = smram_load64(0x7FE8);

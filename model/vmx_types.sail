@@ -203,6 +203,7 @@ struct VMCS_data = {
   guest_idtr_limit        : dword,
 
   guest_efer              : qword,
+  guest_pdpte             : vector(4, qword),  // Guest PDPTEs (PAE paging with EPT)
   guest_pat               : qword,   // Guest IA32_PAT
   guest_debugctl          : qword,
   guest_sysenter_cs       : dword,
@@ -350,6 +351,7 @@ function default_vmcs() = struct {
   guest_idtr_limit        = zeros(),
 
   guest_efer              = zeros(),
+  guest_pdpte             = [zeros(), zeros(), zeros(), zeros()],
   guest_pat               = zeros(),
   guest_debugctl          = zeros(),
   guest_sysenter_cs       = zeros(),

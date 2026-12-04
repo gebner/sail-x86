@@ -115,6 +115,7 @@ function cpuid(leaf, subleaf) = {
       if has_ssse3      then ecx = ecx | 0x00000200;  // bit 9 (SSSE3)
       if has_fma        then ecx = ecx | 0x00001000;  // bit 12
       if has_cx16       then ecx = ecx | 0x00002000;  // bit 13 (CX16)
+      if has_pcid       then ecx = ecx | 0x00020000;  // bit 17 (PCID)
       if has_sse4_1     then ecx = ecx | 0x00080000;  // bit 19 (SSE4.1)
       if has_sse4_2     then ecx = ecx | 0x00100000;  // bit 20 (SSE4.2)
       if has_movbe      then ecx = ecx | 0x00400000;  // bit 22
@@ -281,8 +282,9 @@ function cpuid(leaf, subleaf) = {
       if has_sse4a     then ecx = ecx | 0x00000040;  // bit 6 (AMD APM Vol.3 Appendix E)
       if has_misalignsse then ecx = ecx | 0x00000080;  // bit 7 (APM Vol.3 Appendix E)
       if has_prefetchw then ecx = ecx | 0x00000100;  // bit 8
-      // EDX: SYSCALL(11), NX(20), LM(29)
-      let edx : dword = 0x20100800;
+      // EDX: SYSCALL(11), NX(20), conditionally Page1GB(26), LM(29)
+      var edx : dword = 0x20100800;
+      if has_page1gb then edx = edx | 0x04000000;
       (0x00000000, 0x00000000, ecx, edx)
     },
 
@@ -295,14 +297,14 @@ function cpuid(leaf, subleaf) = {
     2147483655 => (0x00000000, 0x00000000, 0x00000000, 0x00000100),
 
     // Leaf 0x80000008: Address sizes
-    // EAX[7:0] = physical address bits (39), EAX[15:8] = virtual address bits
+    // EAX[7:0] = physical address bits (maxphyaddr), EAX[15:8] = virtual address bits
     // Virtual: 57 with LA57, 48 without
     // EBX[2] = RstrFpErrPtrs (has_rstr_fp_err_ptrs in regs.sail; reserved
     // in the SDM)
     2147483656 => {
       let virt_bits : dword = if has_la57 then 0x00003900 else 0x00003000;
       let ebx : dword = if has_rstr_fp_err_ptrs then 0x00000004 else 0x00000000;
-      (virt_bits | 0x00000027, ebx, 0x00000000, 0x00000000)
+      (virt_bits | to_bits(32, maxphyaddr), ebx, 0x00000000, 0x00000000)
     },
 
     // Unknown leaf: return zeros
@@ -1489,7 +1491,12 @@ function dispatch_2byte_gpr(op, pfx) = {
           if cr_val[31] == 0b1 & cr_val[0] == 0b0 then raise_GP0();
           if cr_val[29] == 0b1 & cr_val[30] == 0b0 then raise_GP0();
           if cur_mode == LongMode & cr_val[31] == 0b0 then raise_GP0();
+          // #GP(0) on setting PG with IA32_EFER.LME = 1 and CR4.PAE = 0.
+          if cr_val[31] == 0b1 & EFER[8] == 0b1 & CR4[5] == 0b0 then raise_GP0();
           vmx_cr_fixed_check(0, cr_val);
+          // Modifying CD, NW or PG loads the PDPTEs for PAE paging.
+          if pae_paging(cr_val, CR4, EFER[8] & cr_val[31])
+             & cr_val[31..29] != CR0[31..29] then load_pdptes(CR3);
           // Clearing PG invalidates all cached entries (SDM Vol.3A §4.10.4.1).
           if CR0[31] == 0b1 & cr_val[31] == 0b0 then ptc_invalidate(ptc_sel_linear());
           CR0 = cr_val;
@@ -1515,6 +1522,14 @@ function dispatch_2byte_gpr(op, pfx) = {
           // With CR4.PCIDE, bit 63 = 1 keeps the cached entries of the new
           // PCID and is not stored; otherwise the non-global entries of
           // the PCID are invalidated (SDM Vol.3A §4.10.4.1).
+          // In IA-32e mode, #GP(0) on a reserved bit: 63:52, and (in the
+          // SDM, not on every processor) 51:MAXPHYADDR; bit 63 with
+          // CR4.PCIDE is the no-invalidate flag.
+          if EFER[10] == 0b1 then {
+            let addr : qword = if CR4[17] == 0b1 then cr_val & 0x7FFFFFFFFFFFFFFF else cr_val;
+            let lenient : bool = undefined;
+            if addr[63..52] != zeros() | (~(phys_addr_ok(addr)) & ~(lenient)) then raise_GP0()
+          } else if pae_paging(CR0, CR4, EFER[10]) then load_pdptes(cr_val);
           if CR4[17] == 0b1 then {
             CR3 = cr_val & 0x7FFFFFFFFFFFFFFF;
             if cr_val[63] == 0b0 then ptc_invalidate_pcid(cr_val[11..0])
@@ -1535,7 +1550,14 @@ function dispatch_2byte_gpr(op, pfx) = {
           if EFER[10] == 0b1 & cr_val[5] == 0b0 then raise_GP0();
           // SDM: #GP(0) if changing CR4.LA57 (bit 12) while paging is enabled
           if CR0[31] == 0b1 & cr_val[12] != CR4[12] then raise_GP0();
+          // #GP(0) on setting PCIDE without PCID support, outside IA-32e
+          // mode, or with CR3[11:0] nonzero.
+          if CR4[17] == 0b0 & cr_val[17] == 0b1 &
+             (~(has_pcid) | EFER[10] == 0b0 | CR3[11..0] != zeros()) then raise_GP0();
           vmx_cr_fixed_check(4, cr_val);
+          // Modifying PAE, PGE, PSE or SMEP loads the PDPTEs for PAE paging.
+          if pae_paging(CR0, cr_val, EFER[10])
+             & ((cr_val ^ CR4) & 0x00000000001000B0) != zeros() then load_pdptes(CR3);
           // Changing PGE, or clearing PCIDE, invalidates all cached entries;
           // changing PAE, or setting SMEP, those of the current PCID (SDM
           // Vol.3A §4.10.4.1).

@@ -817,12 +817,26 @@ register has_xfd       : bool
 register has_avx512_fp16 : bool  // CPUID.07H:EDX[23] — AVX512-FP16 (EVEX maps 5 and 6, and 0F3A forms)
 register has_avx512_bf16  : bool  // CPUID.(07H,1):EAX[5]
 register has_la57      : bool  // CPUID.07H:ECX[16] — 5-Level Paging
+register has_page1gb   : bool  // CPUID.80000001H:EDX[26] — 1-GByte pages
+register has_pcid      : bool  // CPUID.01H:ECX[17] — process-context identifiers
 register has_vmx       : bool  // CPUID.01H:ECX[5] — VMX support
 register has_amx_tile  : bool  // CPUID.07H:EDX[24] — AMX tile architecture (LDTILECFG, TILELOADD, ...)
 register has_amx_int8  : bool  // CPUID.07H:EDX[25] — TDPBSSD/TDPBSUD/TDPBUSD/TDPBUUD
 register has_amx_bf16  : bool  // CPUID.07H:EDX[22] — TDPBF16PS
 register has_prefetchw : bool  // CPUID.80000001H:ECX[8] — PREFETCHW (0F 0D /1; a NOP either way)
 register has_cldemote  : bool  // CPUID.07H:ECX[25] — CLDEMOTE (0F 1C /0; a NOP either way)
+
+// MAXPHYADDR, the physical-address width (CPUID.80000008H:EAX[7:0]).  It
+// varies between processors; the reserved-bit checks of paging-structure
+// entries, CR3 and the VMX physical-address fields depend on it.
+register maxphyaddr : range(36, 52) = 39
+
+// A physical address within MAXPHYADDR.
+val phys_addr_ok : qword -> bool
+function phys_addr_ok(pa) = {
+  let m : range(36, 52) = maxphyaddr;
+  sail_shiftright(pa, m) == zeros()
+}
 register has_waitpkg   : bool  // CPUID.07H:ECX[5] — TPAUSE, UMONITOR, UMWAIT and IA32_UMWAIT_CONTROL
 // SMAP (CPUID.07H:EBX[20]): CLAC and STAC are #UD without it (SDM Vol.2A
 // CLAC, Vol.2B STAC; APM Vol.3 CLAC, STAC).  The model has the
@@ -1030,6 +1044,8 @@ function enable_features_v1() = {
   has_avx512_bf16 = false;
   has_vmx = false;
   has_la57 = false;
+  has_page1gb = false;
+  has_pcid = false;
   has_amx_tile = false;
   has_amx_int8 = false;
   has_amx_bf16 = false;
@@ -1142,6 +1158,8 @@ function enable_features_all() = {
   has_amx_tile = true;
   has_amx_int8 = true;
   has_amx_bf16 = true;
+  has_page1gb = true;
+  has_pcid = true;
   has_cldemote = true;
   has_waitpkg = true;
   has_enqcmd = true
@@ -1201,7 +1219,7 @@ register vmcs_slot_data : vector(4, VMCS_data) =
 
 // Per-byte mask of the model's VMCS memory format (see vmx_vmcs.sail).  It
 // is unspecified, and the same on every processor of a platform.
-register vmcs_format_key : vector(728, byte)
+register vmcs_format_key : vector(760, byte)
 
 // IA32_FEATURE_CONTROL MSR (0x3A)
 // Bit 0: Lock — once set, WRMSR to this MSR causes #GP(0)
