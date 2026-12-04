@@ -266,13 +266,22 @@ function stack_addr_size() =
 // In non-64-bit modes with SS.B=0, SP is 16-bit and wraps at 0xFFFF.
 // Without wrapping, SP=2 minus 4 would produce linear address SS.base-2,
 // which is below the segment — wrong.  It should wrap to SS.base+0xFFFE.
+// The stack's limit (check_seg_limit) applies in every mode but 64-bit
+// mode, where the linear address of SS.base + SP is 32 bits wide as for
+// any segment (seg_linear).
 val push : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n), bits('n)) -> unit
 val check_seg_limit : (segreg_idx, qword, int) -> unit
+
+val stack_linear : qword -> qword
+function stack_linear(sp) = {
+  let linear : qword = get_seg_base(SS) + sp;
+  if cur_mode == LongMode then linear else zero_extend(linear[31..0])
+}
 function push(n, v) = {
   let sas = stack_addr_size();
   let new_sp = v(sas, RSP) - n / 8;
-  if cur_mode == Virtual8086Mode then check_seg_limit(SS, zero_extend(new_sp), n / 8);
-  write_mem(get_seg_base(SS) + zero_extend(new_sp), v);
+  check_seg_limit(SS, zero_extend(new_sp), n / 8);
+  write_mem(stack_linear(zero_extend(new_sp)), v);
   v(RSP) = new_sp
 }
 
@@ -282,8 +291,8 @@ val pop : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n)) -> bits('n)
 function pop(n) = {
   let sas = stack_addr_size();
   let sp = v(sas, RSP);
-  if cur_mode == Virtual8086Mode then check_seg_limit(SS, zero_extend(sp), n / 8);
-  let x : bits('n) = read_mem(get_seg_base(SS) + zero_extend(sp));
+  check_seg_limit(SS, zero_extend(sp), n / 8);
+  let x : bits('n) = read_mem(stack_linear(zero_extend(sp)));
   v(RSP) = sp + n / 8;
   x
 }
@@ -354,6 +363,21 @@ function access_segment_descriptor(selector, desc) = {
   } else desc
 }
 
+// A null selector in DS, ES, FS, GS or SS makes the segment unusable
+// (seg_present = 0, check_seg_access): the processor reads no descriptor
+// (SDM Vol.2B MOV: "IF segment selector is NULL THEN SegmentRegister :=
+// segment selector; (* Segment is marked as not usable *)").  Intel
+// processors clear the base, AMD ones before NullSelectorClearsBase
+// (CPUID 8000_0021H:EAX[6]) keep it, which shows in FS and GS in 64-bit
+// mode, so the base is undefined between the two.
+val null_segment : segreg_idx -> unit
+function null_segment(idx) = {
+  let keep_base : bool = undefined;
+  let old = SegCache[idx];
+  SegCache[idx] = {old with seg_present = 0b0,
+                            seg_base = if keep_base then old.seg_base else zeros()}
+}
+
 val load_segment_register : (segreg_idx, word) -> unit
 function load_segment_register(idx, selector) = {
   // Do memory reads (GDT lookup) before writing the segment register,
@@ -364,7 +388,10 @@ function load_segment_register(idx, selector) = {
       write_segreg(idx, selector);
       SegCache[idx].seg_base = zero_extend(selector) << 4
     },
-    _ => {
+    _ => if idx != CS & selector[15..2] == zeros() then {
+      write_segreg(idx, selector);
+      null_segment(idx)
+    } else {
       // SDM §3.4.4: In all modes (including 64-bit), segment loads read the
       // GDT/LDT and populate the hidden descriptor cache. For DS/ES/SS in
       // 64-bit mode, the cached values are ignored during address calculation
@@ -442,6 +469,53 @@ function is_canonical_linear(addr) =
   if CR4[12] == 0b1 then addr[63..56] == zeros() | addr[63..56] == ones()
   else addr[63..47] == zeros() | addr[63..47] == ones()
 
+// How an access uses its segment, for the type checks of check_seg_access.
+enum SegAccess = {
+  SA_Read,    // a load: not an execute-only code segment
+  SA_Write,   // a store: a writable data segment
+  SA_Flush,   // CLFLUSH, CLFLUSHOPT, CLWB: also an execute-only code segment
+  SA_Invlpg,  // INVLPG: the manuals list only the limit check
+}
+
+// The segment's type and usability for an access outside 64-bit mode
+// (SDM Vol.3A §6.4 and §6.4.1, the "Protected Mode Exceptions" of every
+// memory instruction: "#GP(0) If the destination is located in a
+// non-writable segment", "If a memory operand effective address is outside
+// ... If the DS, ES, FS, or GS register contains a NULL segment selector";
+// APM Vol.2 §4.10.1, §4.11).  A null selector leaves its segment unusable,
+// seg_present = 0 (load_segment_register).  The real-mode and virtual-8086
+// caches are always usable data segments, but a segment made unusable in
+// protected mode stays so until a reload, and whether an access in real
+// mode checks it is undefined.  INVLPG's operand is not accessed, and
+// whether it faults through an unusable segment is undefined.  SS is
+// always a usable writable data segment outside 64-bit mode, a fault there
+// would be #SS(0).
+val check_seg_access : (segreg_idx, SegAccess) -> unit
+function check_seg_access(seg, kind) = {
+  let desc = SegCache[seg];
+  let checked : bool = match cur_mode {
+    ProtectedMode     => true,
+    CompatibilityMode => true,
+    RealMode          => desc.seg_present == 0b0 & (undefined : bool),
+    _                 => false,
+  };
+  if checked then {
+    let code : bool = desc.seg_type[3] == 0b1;
+    let rw : bool = desc.seg_type[1] == 0b1;
+    let unusable : bool = desc.seg_present == 0b0;
+    let invalid : bool = match kind {
+      SA_Read   => unusable | code & ~(rw),
+      SA_Write  => unusable | code | ~(rw),
+      SA_Flush  => unusable,
+      SA_Invlpg => unusable & (undefined : bool),
+    };
+    if invalid then {
+      if seg == SS then throw Fault(EXN_SS, 0x00000000)
+      else throw Fault(EXN_GP, 0x00000000)
+    }
+  }
+}
+
 // Translate a logical (segment, offset) pair to a linear address,
 // performing segment limit checking with the given access size.
 // Also applies the RIP-relative fixup if pending.
@@ -457,11 +531,12 @@ function is_canonical_linear(addr) =
 //                     64-bit sum overflows past 4GB into unmapped
 //                     territory and every TLS load #PFs.
 //   Real/protected:   32-bit linear — same truncation.
-val seg_linear : (MemRef, int) -> qword
-function seg_linear(m, access_size) = {
+val seg_linear_access : (MemRef, int, SegAccess) -> qword
+function seg_linear_access(m, access_size, kind) = {
   // Apply RIP-relative fixup if pending (only in LongMode, where
   // mod=00 rm=101 means [RIP+disp32])
   let offset = if rip_rel_pending then decode_pos + rip_rel_disp else m.addr;
+  check_seg_access(m.seg, kind);
   check_seg_limit(m.seg, offset, access_size);
   let linear : qword = offset + get_seg_base(m.seg);
   if cur_mode == LongMode then {
@@ -479,9 +554,16 @@ function seg_linear(m, access_size) = {
   }
 }
 
+// The linear address of a load, and of a store (seg_linear_access).
+val seg_linear : (MemRef, int) -> qword
+function seg_linear(m, access_size) = seg_linear_access(m, access_size, SA_Read)
+
+val seg_linear_write : (MemRef, int) -> qword
+function seg_linear_write(m, access_size) = seg_linear_access(m, access_size, SA_Write)
+
 // Segmented memory read/write via MemRef (n is in bits; seg_linear takes bytes).
 function read_mem_ref(n, m) = read_mem_linear(seg_linear(m, n / 8), PT_Read)
-function write_mem_ref(n, m, v) = write_mem_linear(seg_linear(m, n / 8), v)
+function write_mem_ref(n, m, v) = write_mem_linear(seg_linear_write(m, n / 8), v)
 
 // Read a far pointer (selector:offset) from memory.
 // Memory layout: [offset (os bits)][selector (16 bits)].

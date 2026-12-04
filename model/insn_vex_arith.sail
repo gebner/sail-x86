@@ -554,7 +554,7 @@ function dispatch_vex_0f38_arith(op, pfx) = {
     match src2 {
       XRM_reg(_) => raise_UD(),
       XRM_mem(m) => {
-        let a = seg_linear(m, if pfx.vex_l then 32 else 16);
+        let a = seg_linear_write(m, if pfx.vex_l then 32 else 16);
         let n_elems : range(1, 8) = (if pfx.vex_l then 256 else 128) / eb;
         foreach (i from 0 to 7) {
           if i < n_elems & ZMM[pfx.vex_vvvv][(i + 1) * eb - 1] == 0b1 then
@@ -714,7 +714,7 @@ function dispatch_vex_0f38_arith(op, pfx) = {
     let dest = modrm_xrm(modrm, pfx);
     match dest {
       XRM_mem(m) => {
-        let a = seg_linear(m, if pfx.vex_l then 32 else 16);
+        let a = seg_linear_write(m, if pfx.vex_l then 32 else 16);
         let mask_idx = pfx.vex_vvvv;
         match (pfx.vex_l, pfx.rex_w) {
           // VPMASKMOVQ: qword elements

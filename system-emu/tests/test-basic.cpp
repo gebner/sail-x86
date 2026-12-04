@@ -19,6 +19,14 @@ static void init_model(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   model.zsystem_mode = false;
   model.zcur_mode = x86::zLongMode;
   model.zcur_cpl = 0;
+  // Flat usable segments, as a test that leaves 64-bit mode needs them.
+  for (int i = 0; i < 6; i++) {
+    model.zSegCache.data[i].zseg_limit = 0xFFFFFFFF;
+    model.zSegCache.data[i].zseg_present = 1;
+    model.zSegCache.data[i].zseg_s = 1;
+    model.zSegCache.data[i].zseg_type = i == x86::SEG_CS ? 0xB : 0x3;
+    model.zSegCache.data[i].zseg_g = 1;
+  }
   model.zSegCache.data[x86::SEG_CS].zseg_l = 1;
 
   // CR0: PE + ET + NE + WP + PG
@@ -872,6 +880,7 @@ static void init_model_32(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
     model.zSegCache.data[i].zseg_limit = 0xFFFFFFFF;
     model.zSegCache.data[i].zseg_present = 1;
     model.zSegCache.data[i].zseg_s = 1;
+    model.zSegCache.data[i].zseg_type = 0x3;  // data R/W
     model.zSegCache.data[i].zseg_g = 1;
     model.zSegCache.data[i].zseg_db = 1;
   }
@@ -2311,6 +2320,10 @@ TEST(protected_mode_iret_same_privilege) {
   // EIP = target (where HLT is)
   u32 target_eip = 0x100100;
   model.phys_mem.write_bytes(target_eip, (const u8[]){0xF4}, 1);  // HLT
+  // The flat code segment that CS 0x0008 selects.
+  write_gdt_code_desc(model, 0x9000, 1, 0, 0xfffff, 0, true, true);
+  model.zGDTR_base = 0x9000;
+  model.zGDTR_limit = 15;
 
   sp -= 4; model.phys_mem.write32(sp, 0x00000202);   // EFLAGS
   sp -= 4; model.phys_mem.write32(sp, 0x00000008);   // CS (RPL=0)
@@ -2677,6 +2690,77 @@ TEST(expand_down_segment_limits) {
         model.model_fini();
       }
     }
+  }
+}
+
+TEST(segment_type_and_null_checks) {
+  // SDM Vol.3A §6.4: outside 64-bit mode a store needs a writable data
+  // segment, a load a readable one, and a null selector leaves its segment
+  // unusable; the stack and the instruction fetch are limit-checked.
+  struct Case { const char *name; std::vector<u8> code; u8 type; u16 null_ds; u32 vector; };
+  const Case cases[] = {
+    {"store, read-only data", {0x89, 0x03}, 0x1, 0, 13},             // MOV [EBX],EAX
+    {"store, code", {0x89, 0x03}, 0xB, 0, 13},
+    {"load, execute-only code", {0x8B, 0x03}, 0x9, 0, 13},           // MOV EAX,[EBX]
+    {"load, readable code", {0x8B, 0x03}, 0xB, 0, 0},
+    {"load, read-only data", {0x8B, 0x03}, 0x1, 0, 0},
+    {"load after null DS", {0x8E, 0xD9, 0x8B, 0x03}, 0x3, 1, 13},   // MOV DS,CX; MOV EAX,[EBX]
+  };
+  for (const Case &c : cases) {
+    x86::Model model;
+    init_model(model);
+    model.zcur_mode = x86::zProtectedMode;
+    model.zCR0 = 0x31;
+    model.zCR4 = model.zEFER = 0;
+    model.zSegCache.data[x86::SEG_CS].zseg_l = 0;
+    model.zSegCache.data[x86::SEG_CS].zseg_db = 1;
+    model.zSegCache.data[x86::SEG_SS].zseg_db = 1;
+    model.zSegCache.data[x86::SEG_DS].zseg_type = c.type;
+    model.zGPR.data[1] = 0;  // ECX: the null selector
+    model.zGPR.data[3] = 0x7000;
+    model.phys_mem.write_bytes(0x6000, c.code.data(), c.code.size());
+    model.zRIP = 0x6000;
+    for (unsigned i = 0; i <= c.null_ds && !model.zfault_pending; i++) model.zstep(UNIT);
+    if (c.vector) {
+      ASSERT_EQ(model.zfault_pending, true);
+      ASSERT_EQ((u64)model.zfault_vector, (u64)c.vector);
+      ASSERT_EQ((u64)model.zfault_error_code, 0UL);
+    } else {
+      ASSERT_EQ(model.zfault_pending, false);
+    }
+    model.model_fini();
+  }
+  // PUSH below SS.limit of an expand-up stack is fine, past it #SS(0);
+  // a fetch past CS.limit is #GP(0).
+  for (bool fetch : {false, true}) {
+    x86::Model model;
+    init_model(model);
+    model.zcur_mode = x86::zProtectedMode;
+    model.zCR0 = 0x31;
+    model.zCR4 = model.zEFER = 0;
+    model.zSegCache.data[x86::SEG_CS].zseg_l = 0;
+    model.zSegCache.data[x86::SEG_CS].zseg_db = 1;
+    model.zSegCache.data[x86::SEG_SS].zseg_db = 1;
+    model.zSegCache.data[x86::SEG_SS].zseg_g = 0;
+    model.zSegCache.data[x86::SEG_SS].zseg_limit = 0x7FFF;
+    model.zGPR.data[4] = 0x9000;
+    const u8 code[] = {0x50, 0x90};  // PUSH EAX; NOP
+    model.phys_mem.write_bytes(0x6000, code, sizeof(code));
+    if (fetch) {
+      model.zGPR.data[4] = 0x7000;
+      model.zSegCache.data[x86::SEG_CS].zseg_g = 0;
+      model.zSegCache.data[x86::SEG_CS].zseg_limit = 0x6000;
+    }
+    model.zRIP = 0x6000;
+    model.zstep(UNIT);
+    if (fetch) {
+      ASSERT_EQ(model.zfault_pending, false);
+      model.zstep(UNIT);
+    }
+    ASSERT_EQ(model.zfault_pending, true);
+    ASSERT_EQ((u64)model.zfault_vector, fetch ? 13UL : 12UL);
+    ASSERT_EQ((u64)model.zfault_error_code, 0UL);
+    model.model_fini();
   }
 }
 
@@ -3663,6 +3747,7 @@ int main() {
   run_test_ia32e_sysenter_switches_to_long_mode();
   run_test_mov_gs_at_cpl3_uses_implicit_access();
   run_test_expand_down_segment_limits();
+  run_test_segment_type_and_null_checks();
   run_test_legacy_instruction_fetch_wraps_at_32bit();
   run_test_compat_seg_linear_wraps_at_32bit();
 

@@ -140,7 +140,9 @@ function fetch(n) = {
   if unsigned(decode_pos) - unsigned(insn_start) + n > 15 then {
     throw(Fault(EXN_GP, 0x00000000))
   };
-  if cur_mode == Virtual8086Mode then check_seg_limit(CS, decode_pos, n);
+  // CS.limit applies outside 64-bit mode (SDM Vol.3A §6.3, "#GP(0) If the
+  // ... instruction is outside the code segment limit").
+  check_seg_limit(CS, decode_pos, n);
   let linear : qword = decode_pos + get_seg_base(CS);
   // "Attempting to execute code ... at a non-canonical RIP" is #GP(0)
   // (APM Vol.2 §8.2.14, Table 8-6), where an AMD SYSRET can leave RIP.
@@ -302,7 +304,7 @@ function write_rm_val(os, rm, v) =
 // whether it accesses its memory operand; in the model it is an RMW like
 // any other count.
 val read_rmw_mem : forall 'n, 'n > 0. (implicit('n), MemRef) -> bits('n)
-function read_rmw_mem(n, m) = read_mem_linear(seg_linear(m, n / 8), PT_Write)
+function read_rmw_mem(n, m) = read_mem_linear(seg_linear_write(m, n / 8), PT_Write)
 
 val read_rmw : forall 'os, 'os in {8, 16, 32, 64}. (implicit('os), RM) -> bits('os)
 function read_rmw(os, rm) =

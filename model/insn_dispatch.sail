@@ -859,8 +859,10 @@ function exec_legacy_retf(os, maybe_imm) = {
         let desc = SegCache[seg];
         if read_segreg(seg)[15..2] == zeros() |
            (desc.seg_dpl < rpl &
-            (desc.seg_type[3] == 0b0 | desc.seg_type[2] == 0b0)) then
-          write_segreg(seg, 0x0000)
+            (desc.seg_type[3] == 0b0 | desc.seg_type[2] == 0b0)) then {
+          write_segreg(seg, 0x0000);
+          null_segment(seg)
+        }
       }
     };
     let new_sas = stack_addr_size();
@@ -1907,7 +1909,7 @@ function decode_execute() = {
         // memory when the check faults; in the model they do.
         let final_sp : bits('sas) = v(sas, RSP) - zero_extend(size);
         let m : MemRef = struct { seg = SS, addr = zero_extend(final_sp) };
-        check_crossing_pages(seg_linear(m, os / 8), os / 8, PT_Write);
+        check_crossing_pages(seg_linear_write(m, os / 8), os / 8, PT_Write);
         v(RBP) = frame_temp;
         v(RSP) = final_sp
       },
