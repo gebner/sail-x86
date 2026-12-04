@@ -1801,11 +1801,12 @@ function dispatch_2byte_gpr(op, pfx) = {
     },
 
     // 0F 77: EMMS — set x87 tag word to all empty.  NP 0F 77 (SDM Vol.2A
-    // EMMS): 66, F2 or F3 leaves it undefined; then #UD if CR0.EM = 1 and
-    // #NM if CR0.TS = 1, as for MMX.
+    // EMMS): 66, F2 or F3 leaves it undefined; then #UD if CR0.EM = 1,
+    // #NM if CR0.TS = 1 and #MF for a pending x87 exception, as for MMX.
     119 => {
       if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
       check_cr0_sse();
+      x87_wait();
       x87_tw = 0xFFFF;
       x87_mmx_last = true
     },

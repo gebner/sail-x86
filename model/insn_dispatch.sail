@@ -518,6 +518,32 @@ function simd_0f3a_forms(op, mp) = {
   }
 }
 
+// Whether a legacy-encoded SIMD instruction (with a valid encoding) is one
+// with an MMX register operand, which waits for a pending x87 exception
+// (x87_wait): the MMX instructions of the 0F map with no mandatory prefix
+// (60-7F, C4, C5, D1-FE), CVTPI2PS, CVTTPS2PI and CVTPS2PI (NP 0F 2A, 2C,
+// 2D), CVTPI2PD, CVTTPD2PI and CVTPD2PI (66 0F 2A, 2C, 2D), MOVDQ2Q and
+// MOVQ2DQ (F2/F3 0F D6), the SSSE3 forms of the 0F 38 map with no prefix,
+// and PALIGNR mm (NP 0F 3A 0F).  CVTPI2PS and CVTPI2PD with a memory
+// source touch no MMX register ("the instruction does not cause a
+// transition to MMX technology", SDM Vol.2A CVTPI2PS), but their exception
+// tables keep the #MF line, so whether they wait is undefined.  EMMS
+// waits as well (insn_baseline.sail).
+val legacy_simd_mmx : (range(1, 3), range(0, 255), MandatoryPrefix, bool) -> bool
+function legacy_simd_mmx(map, op, mp, is_reg) = {
+  let cvtpi_mem_waits : bool = undefined;
+  let cvt : bool = op == 44 | op == 45 | (op == 42 & (is_reg | cvtpi_mem_waits));
+  match map {
+    1 => match mp {
+      MP_NONE => (96 <= op & op <= 127) | op == 196 | op == 197 | (209 <= op & op <= 254) | cvt,
+      MP_66 => cvt,
+      _ => op == 214,
+    },
+    2 => mp == MP_NONE & (op <= 11 | (28 <= op & op <= 30)),
+    3 => mp == MP_NONE & op == 15,
+  }
+}
+
 // The checks of a legacy-encoded SIMD instruction (MMX or SSE) of opcode
 // op in map 1 (0F), 2 (0F 38) or 3 (0F 3A), made once its opcode is
 // fetched and before its handler fetches and reads its operands: #UD for a
@@ -545,7 +571,8 @@ function check_legacy_simd(map, op, pfx) = {
     RMF_Mem  => if is_reg then raise_UD(),
     RMF_Any  => (),
   };
-  check_cr0_sse()
+  check_cr0_sse();
+  if legacy_simd_mmx(map, op, mp, is_reg) then x87_wait()
 }
 
 val dispatch_opcode_2byte : (byte, Prefixes) -> unit
@@ -1542,6 +1569,7 @@ function decode_execute() = {
       // CR0.EM (SDM Vol.3A §2.5, Table 2-2)
       155 => {
         if CR0[1] == 0b1 & CR0[3] == 0b1 then raise_NM();
+        x87_wait();
         __wait();
         x87_undefine_cc(0x4700)
       },

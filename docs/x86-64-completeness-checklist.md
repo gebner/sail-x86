@@ -199,7 +199,7 @@ validity matches SDM (some are invalid in 64-bit mode).
 - [x] FFREE (free ST(i) register) — verified: DD/0 reg
 - [x] FDECSTP, FINCSTP (decrement/increment stack pointer) — verified: D9 F6, D9 F7
 - [x] FNOP (x87 no-op) — verified: D9 D0 (reg=2, sti=0)
-- [x] FWAIT/WAIT (wait for pending FPU exceptions) — verified: opcode 9B
+- [x] FWAIT/WAIT (wait for pending FPU exceptions) — verified: opcode 9B; #MF for a pending unmasked exception (x87_wait)
 
 #### 1.2.7 x87 State Save/Restore (SSE era)
 - [x] FXSAVE, FXRSTOR (save/restore x87+SSE state) — verified: 0F AE /0 (FXSAVE), /1 (FXRSTOR), REX.W variants
@@ -965,7 +965,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] #SS (12) — stack-segment fault; stack segment limits not enforced in 64-bit mode (canonical check covers this)
 - [x] #GP (13) — general protection — verified: raised for privilege violations, bad MSR, etc. with error code
 - [x] #PF (14) — page fault (error code: P, W/R, U/S, RSVD, I/D) — verified in paging.sail, tested
-- [N/A] #MF (16) — x87 FPU floating-point error; x87 exceptions always masked, no #MF delivery
+- [x] #MF (16) — x87 FPU floating-point error: raised by a waiting x87 instruction, FWAIT, EMMS or an MMX instruction while FSW.ES = 1 and CR0.NE = 1; with CR0.NE = 0 the instruction proceeds (IGNNE#) or freezes in the halt state until an interrupt, undefined which (x87_wait)
 - [N/A] #AC (17) — alignment check; not modeled (see 4.5)
 - [x] #MC (18) — machine check — used as triple fault signal
 - [x] #XM (19) — SIMD floating-point exception: unmasked SSE/AVX exceptions raise #XM (#UD if CR4.OSXMMEXCPT=0), simd_fp_exceptions.sail
@@ -1036,12 +1036,12 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 
 ### 7.2 FP Exception Reporting
 - [x] FP exception flag reporting (IE, DE, ZE, OE, UE, PE) — SSE/AVX: the __fpe_* externs return the flags for MXCSR (simd_fp_exceptions.sail); x87: the __fpx_* externs, pure functions of the control word and operands run on the host x87, return the flags and C1 for FSW (x87_fp_exceptions.sail); KVM compares both with hardware
-- [x] Masked vs unmasked exception behavior — SSE/AVX: destinations unaltered and #XM/#UD; x87: unmasked IE/DE/ZE leave registers, TOP and memory unchanged, unmasked OE/UE leave a register destination undefined (biased result) and store nothing to memory, ES/B set; #MF delivery not yet modeled
+- [x] Masked vs unmasked exception behavior — SSE/AVX: destinations unaltered and #XM/#UD; x87: unmasked IE/DE/ZE leave registers, TOP and memory unchanged, unmasked OE/UE leave a register destination undefined (biased result) and store nothing to memory, ES/B set and #MF at the next waiting instruction
 
 ### 7.3 x87 vs SSE FP Differences
 - [x] x87 uses 80-bit internal precision — verified: x87_ST stores 80-bit extended precision values
 - [x] SSE uses operand precision (32 or 64-bit) — verified: SSE ops use f32/f64 via C++ externals
-- [N/A] x87 exception via #MF, SSE via #XM (or #UD) — exception delivery not implemented; all FP exceptions always masked
+- [x] x87 exception via #MF, SSE via #XM (or #UD) — #MF at the next waiting x87/MMX instruction (non-waiting FN* control instructions excepted), #XM/#UD at the faulting SSE/AVX instruction
 - [x] x87 condition codes (C0-C3) vs SSE EFLAGS setting — verified: FCOM sets C0/C2/C3 in SW, COMISS sets EFLAGS
 
 ---

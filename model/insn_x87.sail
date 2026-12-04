@@ -870,6 +870,28 @@ function x87_control(opcode, modrm) = {
   }
 }
 
+// The non-waiting x87 instructions, which skip the check for a pending
+// exception (x87_wait): FNSTENV, FNSTCW (D9 /6, /7), FNSAVE, FNSTSW
+// (DD /6, /7), FNCLEX, FNINIT (DB E2, E3) and FNSTSW AX (DF E0).  FLDENV,
+// FLDCW and FRSTOR are waiting instructions.  FENI, FDISI and FSETPM (DB
+// E0, E1, E4), "integer NOPs" now (SDM Vol.3B, "Obsolete Instructions and
+// Undefined Opcodes"), are in neither list, so whether they wait is
+// undefined.
+val x87_non_waiting : (byte, byte) -> bool
+function x87_non_waiting(opcode, modrm) = {
+  let mem = modrm[7..6] != 0b11;
+  let reg : range(0, 7) = unsigned(modrm[5..3]);
+  match unsigned(opcode) {
+    217 => mem & reg >= 6,
+    221 => mem & reg >= 6,
+    219 => if modrm == 0xE2 | modrm == 0xE3 then true
+           else if modrm == 0xE0 | modrm == 0xE1 | modrm == 0xE4 then undefined
+           else false,
+    223 => modrm == 0xE0,
+    _ => false,
+  }
+}
+
 // FNOP, FDECSTP, FINCSTP, FFREE and FFREEP, which one manual makes control
 // instructions and the other not.  The SDM lists FINCSTP, FDECSTP, FFREE
 // and FNOP among the "x87 FPU Control Instructions" (Vol.1 §8.3.11
@@ -999,6 +1021,7 @@ function dispatch_x87(encoded_opcode, pfx) = {
   // raises the #UD, as for every other encoding (exceptions.sail).
   if x87_undefined(opcode, modrm) then raise_UD();
   check_cr0_x87();
+  if ~(x87_non_waiting(opcode, modrm)) then x87_wait();
   // A fault leaves the status word as it was: the stack-fault flags an
   // operand read may have set before a store faults are undone.  An
   // unmasked stack fault or pre-computation exception ends the instruction

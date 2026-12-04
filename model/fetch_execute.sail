@@ -134,6 +134,14 @@ function step_execute(saved_rsp, saved_rflags) =
       complete_vm_exit(reason, qual);
       2
     },
+    // The freeze of a waiting x87 or MMX instruction (x87_wait), before
+    // it changed anything: the halt state, with RIP not advanced.
+    X87Freeze() => {
+      simd_fp_abort();
+      locked_insn = false;
+      system_state = SysHalted;
+      0
+    },
   }
 
 // A speculative walk for an arbitrary address, which may fill the TLBs

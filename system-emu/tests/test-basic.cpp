@@ -2,6 +2,7 @@
 // Tests that the emulator can execute simple instructions with
 // physical memory backed by the PhysicalMemory manager.
 
+#include <vector>
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
 #include <cassert>
@@ -3201,6 +3202,41 @@ TEST(x87_exception_flags) {
   }
 }
 
+TEST(x87_mf_delivery) {
+  // FLD1; FLDZ; FDIVP with ZE unmasked, then a waiting instruction: #MF
+  // at it with CR0.NE = 1 (FWAIT, FLD1, EMMS, PADDB MM0, MM0), none for a
+  // non-waiting one (FNSTSW AX) or with CR0.NE = 0 (the C emulator lets
+  // the instruction proceed).
+  struct Case { std::vector<u8> insn; bool ne; bool faults; };
+  const Case cases[] = {
+    {{0x9B}, true, true},
+    {{0xD9, 0xE8}, true, true},
+    {{0x0F, 0x77}, true, true},
+    {{0x0F, 0xFC, 0xC0}, true, true},
+    {{0xDF, 0xE0}, true, false},
+    {{0x9B}, false, false},
+  };
+  for (const Case &c : cases) {
+    x86::Model model;
+    init_model(model);
+    if (!c.ne) model.zCR0 = (u64)model.zCR0 & ~(1UL << 5);
+    model.zx87_cw = 0x037B;
+    model.zx87_sw = 0;
+    model.zx87_tw = 0xFFFF;
+    std::vector<u8> code = {0xD9, 0xE8, 0xD9, 0xEE, 0xDE, 0xF9};
+    code.insert(code.end(), c.insn.begin(), c.insn.end());
+    code.push_back(0xF4);
+    int kind = run_code(model, 0x100000, code.data(), code.size());
+    ASSERT_EQ(kind, c.faults ? RUN_FAULTED : RUN_HALTED);
+    if (c.faults) {
+      ASSERT_EQ((u64)model.zfault_vector, 16UL);
+      ASSERT_EQ((u64)model.zRIP, 0x100006UL);
+    }
+    ASSERT_EQ(model.zx87_sw & 0x80FF, 0x8084U);
+    model.model_fini();
+  }
+}
+
 static void enable_avx512(x86::Model &model) {
   model.zCR4 |= 1UL << 18;  // OSXSAVE
   model.zXCR0 = 0xE7;       // x87, SSE, AVX, opmask, ZMM_Hi256, Hi16_ZMM
@@ -3650,6 +3686,7 @@ int main() {
   run_test_sse_unmasked_exception_xm();
   run_test_sse_comis_signals_qnan();
   run_test_x87_exception_flags();
+  run_test_x87_mf_delivery();
   run_test_evex_masked_lane_and_sae_suppress_flags();
   run_test_fxrstor_fxsave_xmm8_15_in_long_mode();
 
