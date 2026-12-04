@@ -653,6 +653,23 @@ function load_pdptes(cr3) = {
   pae_pdpte = v
 }
 
+// A value WRMSR may write to IA32_EFER (SDM Vol.4 Table 2-2, APM Vol.2
+// §3.1.7): only SCE (0), LME (8), LMA (10) and NXE (11) are defined on
+// both vendors' processors as the model's CPUID describes them, and LME
+// may not change while CR0.PG = 1.
+val efer_write_ok : qword -> bool
+function efer_write_ok(v) =
+  (v & 0xFFFFFFFFFFFFF2FE) == zeros() & (CR0[31] == 0b0 | v[8] == EFER[8])
+
+// Write IA32_EFER as WRMSR does: LMA is read-only, so its old value stays.
+val efer_write : qword -> unit
+function efer_write(v) = {
+  var e = v;
+  e[10] = EFER[10];
+  EFER = e;
+  __tlb_flush()
+}
+
 // Translate with the paging mode `kind`, from a cached entry or from CR3.
 val lin_translate : (PTCKind, qword, PTAccess) -> qword
 function lin_translate(kind, linear, access) = {

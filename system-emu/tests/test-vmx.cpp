@@ -1488,6 +1488,33 @@ TEST(ept_misconfig_exit) {
   model.model_fini();
 }
 
+TEST(entry_msr_load_efer_fails) {
+  // A VM-entry MSR-load entry that WRMSR would #GP on fails VM entry with
+  // exit reason 34 and its 1-based index as qualification (SDM Vol.3C
+  // §27.4, §27.8); the entries before it are loaded.
+  x86::Model model;
+  init_vmx_model(model);
+  setup_vm86_guest(model);
+  model.phys_mem.write32(DATA_ADDR, 0xC0000102);
+  model.phys_mem.write64(DATA_ADDR + 8, 0x1234);
+  model.phys_mem.write32(DATA_ADDR + 16, 0xC0000080);
+  model.phys_mem.write64(DATA_ADDR + 24, 0x1000);  // SVME: reserved
+  model.zvmcs.zentry_msr_load_addr = DATA_ADDR;
+  model.zvmcs.zentry_msr_load_count = 2;
+  u64 efer = model.zEFER;
+  static const u8 launch[] = {0x0f, 0x01, 0xc2};
+  model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
+  model.zRIP = CODE_ADDR;
+  model.zsystem_state = x86::zSysRunning;
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, false);
+  ASSERT_EQ((u64)model.zvmcs.zexit_reason, 0x80000022UL);
+  ASSERT_EQ((u64)model.zvmcs.zexit_qualification, 2UL);
+  ASSERT_EQ((u64)model.zKERNEL_GS_BASE, 0x1234UL);
+  ASSERT_EQ((u64)model.zEFER, efer);
+  model.model_fini();
+}
+
 TEST(pae_guest_pdptes_from_vmcs) {
   // With EPT, VM entry of a guest using PAE paging loads the PDPTEs from
   // the guest-PDPTE fields; a reserved bit fails it with exit
@@ -1616,6 +1643,7 @@ int main() {
   run_test_vm86_guest_segment_checks();
   run_test_ept_misconfig_exit();
   run_test_pae_guest_pdptes_from_vmcs();
+  run_test_entry_msr_load_efer_fails();
   run_test_vmread_vmwrite_32bit();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

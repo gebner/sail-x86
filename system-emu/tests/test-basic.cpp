@@ -482,6 +482,34 @@ TEST(wrmsr_rdmsr_efer) {
   model.model_fini();
 }
 
+TEST(wrmsr_efer_checks) {
+  // SDM Vol.4 Table 2-2, Vol.3 §10.8.5: a reserved bit or a change of LME
+  // while CR0.PG = 1 is #GP(0); LMA is read-only, so a write leaves it.
+  struct Case { u32 eax; bool faults; u64 efer; };
+  const Case cases[] = {
+    {0x00001D01, true, 0x0D01},   // SVME (AMD, not in the model's CPUID)
+    {0x00000C01, true, 0x0D01},   // clears LME with PG = 1
+    {0x00000901, false, 0x0D01},  // clears LMA: ignored
+    {0x00000501, false, 0x0501},  // clears NXE
+  };
+  for (const Case &c : cases) {
+    x86::Model model;
+    init_model(model);
+    u8 code[] = {
+      0xB9, 0x80, 0x00, 0x00, 0xC0,              // mov ecx, 0xC0000080
+      0x31, 0xD2,                                 // xor edx, edx
+      0xB8, (u8)c.eax, (u8)(c.eax >> 8), (u8)(c.eax >> 16), (u8)(c.eax >> 24),
+      0x0F, 0x30,                                 // wrmsr
+      0xF4,                                       // hlt
+    };
+    int kind = run_code(model, 0x100000, code, sizeof(code));
+    ASSERT_EQ(kind, c.faults ? RUN_FAULTED : RUN_HALTED);
+    if (c.faults) ASSERT_EQ(model.zfault_vector, 13);
+    ASSERT_EQ((u64)model.zEFER, c.efer);
+    model.model_fini();
+  }
+}
+
 TEST(swapgs) {
   x86::Model model;
   init_model(model);
@@ -3490,6 +3518,7 @@ int main() {
   run_test_lidt_sidt();
   run_test_wrmsr_rdmsr_star();
   run_test_wrmsr_rdmsr_efer();
+  run_test_wrmsr_efer_checks();
   run_test_swapgs();
   run_test_cli_sti();
   run_test_wbinvd();

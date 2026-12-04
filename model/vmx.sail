@@ -528,7 +528,9 @@ function vm_exit_msr_load() = {
     let msr_idx : dword = phys_read(entry_addr);
     let msr_val : qword = phys_read(entry_addr + 8);
     match msr_idx {
-      0xC0000080 => { EFER = msr_val; __tlb_flush() },
+      // A value WRMSR would #GP on is a VMX abort (SDM §28.7), which the
+      // model does not have; it leaves IA32_EFER as it is.
+      0xC0000080 => if efer_write_ok(msr_val) then efer_write(msr_val),
       0xC0000100 => SegCache[FS].seg_base = msr_val,
       0xC0000101 => SegCache[GS].seg_base = msr_val,
       0xC0000102 => KERNEL_GS_BASE = msr_val,
@@ -845,15 +847,22 @@ function vm_entry(is_launch) = {
   };
 
   // --- VM-entry MSR load (SDM §27.6) ---
+  // An entry on which WRMSR would #GP fails VM entry, with its 1-based index as
+  // exit qualification (SDM §27.8).
+  var msr_fail : qword = zeros();
   if unsigned(vmcs.entry_msr_load_count) > 0 then {
     var msr_off : qword = zeros();
+    var msr_idx_n : qword = zeros();
     var msr_rem : dword = vmcs.entry_msr_load_count;
-    while unsigned(msr_rem) > 0 do {
+    while unsigned(msr_rem) > 0 & msr_fail == zeros() do {
       let entry_addr : qword = vmcs.entry_msr_load_addr + msr_off;
       let msr_idx : dword = phys_read(entry_addr);
       let msr_val : qword = phys_read(entry_addr + 8);
+      msr_idx_n = msr_idx_n + 1;
       match msr_idx {
-        0xC0000080 => { EFER = msr_val; __tlb_flush() },
+        0xC0000080 =>
+          if efer_write_ok(msr_val) then efer_write(msr_val)
+          else msr_fail = msr_idx_n,
         0xC0000100 => SegCache[FS].seg_base = msr_val,
         0xC0000101 => SegCache[GS].seg_base = msr_val,
         0xC0000102 => KERNEL_GS_BASE = msr_val,
@@ -862,6 +871,10 @@ function vm_entry(is_launch) = {
       msr_off = msr_off + 16;
       msr_rem = msr_rem - 1
     }
+  };
+  if msr_fail != zeros() then {
+    vm_exit_load_host(0x80000000 | VMEXIT_ENTRY_FAIL_MSR, msr_fail);
+    return ()
   };
 
   // --- Switch to VMX non-root ---

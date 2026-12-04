@@ -879,7 +879,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] TR (selector + hidden base/limit/attributes) — verified: TR : word, TR_base : qword, TR_limit : dword in regs.sail:337-341
 
 ### 3.13 MSRs (Commonly Used)
-- [x] IA32_EFER (SCE, LME, LMA, NXE) — verified: native Sail register, bit positions in regs.sail:322-326
+- [x] IA32_EFER (SCE, LME, LMA, NXE) — verified: native Sail register, bit positions in regs.sail:322-326; WRMSR and VM-entry/exit MSR loads go through `efer_write_ok`/`efer_write` (paging.sail): other bits and a change of LME while CR0.PG=1 are #GP(0) (a VM-entry failure with reason 34 in the entry MSR-load area), and LMA is read-only
 - [x] IA32_STAR, IA32_LSTAR, IA32_FMASK (SYSCALL/SYSRET) — verified: read via __rdmsr(0xC0000081/82/84)
 - [N/A] IA32_CSTAR (compat mode SYSCALL) — compat mode not targeted
 - [x] IA32_FS_BASE, IA32_GS_BASE, IA32_KERNEL_GS_BASE — verified: native Sail registers in regs.sail:191-193

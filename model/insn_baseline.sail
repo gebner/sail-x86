@@ -1649,8 +1649,8 @@ function dispatch_2byte_gpr(op, pfx) = {
 
       // Handle EFER specially since it has a Sail register
       if ecx == 0xC0000080 then {
-        EFER = msr_val;
-        __tlb_flush()
+        if ~(efer_write_ok(msr_val)) then raise_GP0();
+        efer_write(msr_val)
       } else if ecx == 0x0000003A then {
         // IA32_FEATURE_CONTROL: #GP(0) if lock bit (bit 0) is already set
         if ia32_feature_control[0] == 0b1 then raise_GP0();
