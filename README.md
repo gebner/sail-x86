@@ -97,6 +97,26 @@ To run the emulator manually:
 cd build && ctest -j$(nproc) --output-on-failure
 ```
 
+## Loose semantics
+
+The model describes every processor, not one: where Intel and AMD, their
+manuals, or processor generations differ (an optional fault, flags or
+results left undefined, the TLB contents, CPUID's identity, approximate
+floating-point results), it makes an `undefined` choice.  Theorem provers
+see each one as an arbitrary value (in Lean, `choose`), so a property
+proved about the extracted model, for example that a program does not
+crash, holds on all hardware.  The C/C++ emulators take the value
+`false`/zero, which the model phrases so that the emulators keep one
+concrete behaviour.
+
+The externs of `model/extern.sail` are the environment.  The emulators
+implement them; for every other target the model gives them bodies whose
+inputs (RDTSC, RDRAND, unknown MSRs, port reads, pending interrupts, ...)
+are undefined and whose outputs are dropped.  The floating-point externs
+are uninterpreted pure functions of their arguments, MXCSR or the x87 control word
+included.  A user-mode program's system calls are no-ops there: a proof
+has to model the operating system itself.
+
 ## Project structure
 
 - `model/` — Sail specification (~40 files)
