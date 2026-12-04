@@ -1290,67 +1290,98 @@ struct zfpr64 Model::z__fpe_f32_to_f64(uint64_t zmxcsr, u64 a) {
   return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-// x87 FPU state is now managed in Sail (core/x87_regs.sail).
-// The Sail registers zx87_ST, zx87_cw, zx87_sw, zx87_tw are accessed
-// directly by the generated C++ code.
-
 // =========================================================================
-// x87 80-bit FP arithmetic (using host long double)
+// x87 80-bit FP (the __fpx_* externs, run on the host x87)
 // =========================================================================
 
-static void sync_rounding_mode(u64 cw);
+// Each x87 extern is a pure function of its arguments: it runs the
+// guest's instruction on the host x87 under the guest control word's PC
+// (9:8) and RC (11:10), with every exception masked, and returns the
+// result and the status it leaves: the exception flags (FSW bits 5..0)
+// in bits 5..0 and C1 (FSW bit 9) in bit 6.  The x87 instructions apply
+// PC and RC as the guest's processor would (SDM Vol.1 §8.1.5.2, §4.8.4);
+// the transcendental results are the host processor's.  The operation is
+// one asm statement between two others that set and read the host's
+// control and status words; GCC does not reorder volatile asm statements,
+// and loading or storing an 80-bit operand raises nothing.
+struct HostX87 {
+  u16 saved;
+  explicit HostX87(u64 cw) {
+    asm volatile("fnstcw %0" : "=m"(saved));
+    u16 host = (u16)((cw & 0x0F00) | 0x007F);
+    asm volatile("fnclex\n\tfldcw %0" : : "m"(host) : "memory");
+  }
+  u16 status() {
+    u16 sw;
+    asm volatile("fnstsw %0" : "=m"(sw) : : "memory");
+    return sw;
+  }
+  ~HostX87() { asm volatile("fnclex\n\tfldcw %0" : : "m"(saved) : "memory"); }
+};
 
-// The precision-control field of the x87 control word (SDM Vol.1 §8.1.5.2,
-// Table 8-2) reduces the significand of FADD, FSUB, FMUL, FDIV and FSQRT
-// results to 24 or 53 bits, and the RC field selects the rounding direction
-// (Vol.1 §4.8.4).  The host's x87 unit applies both when its control word
-// carries the guest's PC and RC bits, so the operation runs between two
-// loads of the control word; the volatile accesses keep the compiler from
-// moving it outside that window.
-static inline u16 host_x87_cw() {
-  u16 cw;
-  asm volatile("fnstcw %0" : "=m"(cw));
-  return cw;
+// The status bits of an extern's result.  Masked, UE is reported for a
+// tiny result only if it is also inexact; unmasked, for any tiny result
+// (SDM Vol.1 §4.9.1.5), which a denormal result is.
+static u64 x87_status(u16 sw, u64 cw, bool tiny) {
+  u64 f = (sw & 0x3F) | ((sw >> 9) & 1) << 6;
+  if (tiny && !(cw & 0x10))
+    f |= 0x10;
+  return f;
 }
 
-static inline void host_x87_set_cw(u16 cw) {
-  asm volatile("fldcw %0" : : "m"(cw) : "memory");
+static bool f80_tiny(long double v) {
+  u8 b[10];
+  memcpy(b, &v, 10);
+  u64 m;
+  u16 se;
+  memcpy(&m, b, 8);
+  memcpy(&se, b + 8, 2);
+  return (se & 0x7FFF) == 0 && m != 0;
 }
 
-template <class Op>
-static long double f80_arith(u64 guest_cw, long double a, long double b, Op op) {
-  u16 saved = host_x87_cw();
-  host_x87_set_cw((saved & ~0x0F00) | (guest_cw & 0x0F00));  // PC (9:8) and RC (11:10)
-  volatile long double va = a, vb = b;
-  volatile long double r = op(va, vb);
-  host_x87_set_cw(saved);
-  return r;
+static void x87_ret(struct zfxr80 *rop, u64 cw, u16 sw, long double r) {
+  f80_to_lbits(&rop->zr, r);
+  rop->zf = x87_status(sw, cw, f80_tiny(r));
 }
 
-void Model::z__f80_add(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), lbits_to_f80(b),
-                              [](long double x, long double y) { return x + y; }));
-}
+// FSUBP ST(1),ST(0) and FDIVP ST(1),ST(0) by their encodings (DE E9, DE
+// F9): AT&T assemblers swap the operands of the mnemonics.
+#define X87_BINOP(name, insn)                                                  \
+  void Model::z__fpx_f80_##name(struct zfxr80 *rop, uint64_t cw, lbits a,      \
+                                lbits b) {                                     \
+    long double x = lbits_to_f80(a), y = lbits_to_f80(b), r;                   \
+    u16 sw;                                                                    \
+    {                                                                          \
+      HostX87 h(cw);                                                           \
+      asm volatile(insn : "=t"(r) : "0"(y), "u"(x) : "st(1)");                 \
+      sw = h.status();                                                         \
+    }                                                                          \
+    x87_ret(rop, cw, sw, r);                                                   \
+  }
 
-void Model::z__f80_sub(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), lbits_to_f80(b),
-                              [](long double x, long double y) { return x - y; }));
-}
+X87_BINOP(add, "faddp")
+X87_BINOP(sub, ".byte 0xde, 0xe9")
+X87_BINOP(mul, "fmulp")
+X87_BINOP(div, ".byte 0xde, 0xf9")
 
-void Model::z__f80_mul(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), lbits_to_f80(b),
-                              [](long double x, long double y) { return x * y; }));
-}
+// ST(0) := op ST(0)
+#define X87_UNOP(name, insn)                                                   \
+  void Model::z__fpx_f80_##name(struct zfxr80 *rop, uint64_t cw, lbits a) {    \
+    long double r = lbits_to_f80(a);                                           \
+    u16 sw;                                                                    \
+    {                                                                          \
+      HostX87 h(cw);                                                           \
+      asm volatile(insn : "+t"(r));                                            \
+      sw = h.status();                                                         \
+    }                                                                          \
+    x87_ret(rop, cw, sw, r);                                                   \
+  }
 
-void Model::z__f80_div(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), lbits_to_f80(b),
-                              [](long double x, long double y) { return x / y; }));
-}
-
-void Model::z__f80_sqrt(lbits *rop, lbits a) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), 0.0L,
-                              [](long double x, long double) { return sqrtl(x); }));
-}
+X87_UNOP(sqrt, "fsqrt")
+X87_UNOP(sin, "fsin")
+X87_UNOP(cos, "fcos")
+X87_UNOP(2xm1, "f2xm1")
+X87_UNOP(round, "frndint")
 
 void Model::z__f80_abs(lbits *rop, lbits a) {
   f80_to_lbits(rop, fabsl(lbits_to_f80(a)));
@@ -1360,144 +1391,202 @@ void Model::z__f80_chs(lbits *rop, lbits a) {
   f80_to_lbits(rop, -lbits_to_f80(a));
 }
 
-enum zFPCompareResult Model::z__f80_compare(lbits a, lbits b) {
-  long double fa = lbits_to_f80(a), fb = lbits_to_f80(b);
-  if (__builtin_isnan(fa) || __builtin_isnan(fb))
-    return zFP_UNORDERED;
-  if (fa < fb)
-    return zFP_LT;
-  if (fa > fb)
-    return zFP_GT;
-  return zFP_EQ;
+// FUCOM (quiet) and FCOM (signaling) of ST(0) = a with ST(1) = b; the
+// result is in C3, C2 and C0.
+static struct zfxrcmp f80_compare(u64 cw, lbits a, lbits b, bool signaling) {
+  long double x = lbits_to_f80(a), y = lbits_to_f80(b);
+  u16 sw;
+  {
+    HostX87 h(cw);
+    if (signaling)
+      asm volatile("fcom %%st(1)" : : "t"(x), "u"(y));
+    else
+      asm volatile("fucom %%st(1)" : : "t"(x), "u"(y));
+    sw = h.status();
+  }
+  struct zfxrcmp out;
+  switch (sw & 0x4500) {
+    case 0x0000: out.zr = zFP_GT; break;
+    case 0x0100: out.zr = zFP_LT; break;
+    case 0x4000: out.zr = zFP_EQ; break;
+    default: out.zr = zFP_UNORDERED; break;
+  }
+  out.zf = x87_status(sw, cw, false);
+  return out;
 }
 
-// x87 conversions
-void Model::z__f80_from_f32(lbits *rop, u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  f80_to_lbits(rop, (long double)fa);
+struct zfxrcmp Model::z__fpx_f80_compare(uint64_t cw, lbits a, lbits b) {
+  return f80_compare(cw, a, b, false);
 }
 
-void Model::z__f80_from_f64(lbits *rop, u64 a) {
-  double fa;
-  memcpy(&fa, &a, 8);
-  f80_to_lbits(rop, (long double)fa);
+struct zfxrcmp Model::z__fpx_f80_compare_sig(uint64_t cw, lbits a, lbits b) {
+  return f80_compare(cw, a, b, true);
 }
 
-// FST/FSTP m32fp and m64fp: "the significand of the value being stored is
-// rounded to the width of the destination (according to the rounding mode
-// specified by the RC field of the FPU control word)" (SDM Vol.2A FST/FSTP,
-// Description).
-u64 Model::z__f80_to_f32(lbits a) {
-  sync_rounding_mode(zx87_cw);
-  float fr = (float)lbits_to_f80(a);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+// FLD m32fp/m64fp and FILD m16int/m32int/m64int
+#define X87_LOAD(name, ctype, insn)                                            \
+  void Model::z__fpx_f80_##name(struct zfxr80 *rop, uint64_t cw, u64 a) {      \
+    ctype v;                                                                   \
+    memcpy(&v, &a, sizeof v);                                                  \
+    long double r;                                                             \
+    u16 sw;                                                                    \
+    {                                                                          \
+      HostX87 h(cw);                                                           \
+      asm volatile(insn " %1" : "=t"(r) : "m"(v));                             \
+      sw = h.status();                                                         \
+    }                                                                          \
+    x87_ret(rop, cw, sw, r);                                                   \
+  }
+
+X87_LOAD(from_f32, u32, "flds")
+X87_LOAD(from_f64, u64, "fldl")
+X87_LOAD(from_int16, u16, "filds")
+X87_LOAD(from_int32, u32, "fildl")
+X87_LOAD(from_int64, u64, "fildll")
+
+static bool f32_tiny(u32 v) { return (v & 0x7F800000) == 0 && (v & 0x7FFFFF) != 0; }
+static bool f64_tiny(u64 v) {
+  return (v & 0x7FF0000000000000ull) == 0 && (v & 0xFFFFFFFFFFFFFull) != 0;
 }
 
-u64 Model::z__f80_to_f64(lbits a) {
-  sync_rounding_mode(zx87_cw);
-  double fr = (double)lbits_to_f80(a);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+// FST m32fp/m64fp, FIST m16int/m32int/m64int and FISTTP: "the integer
+// indefinite" for an invalid operation, as the host stores it masked.
+#define X87_STORE(name, rtype, ctype, insn, tiny)                              \
+  struct rtype Model::z__fpx_f80_##name(uint64_t cw, lbits a) {                \
+    long double x = lbits_to_f80(a);                                           \
+    ctype v;                                                                   \
+    u16 sw;                                                                    \
+    {                                                                          \
+      HostX87 h(cw);                                                           \
+      asm volatile(insn " %0" : "=m"(v) : "t"(x) : "st");                      \
+      sw = h.status();                                                         \
+    }                                                                          \
+    struct rtype out;                                                          \
+    out.zr = (u64)v;                                                           \
+    out.zf = x87_status(sw, cw, tiny);                                         \
+    return out;                                                                \
+  }
+
+X87_STORE(to_f32, zfxr32, u32, "fstps", f32_tiny(v))
+X87_STORE(to_f64, zfxr64, u64, "fstpl", f64_tiny(v))
+X87_STORE(to_int16, zfxr16, u16, "fistps", false)
+X87_STORE(to_int32, zfxr32, u32, "fistpl", false)
+X87_STORE(to_int64, zfxr64, u64, "fistpll", false)
+X87_STORE(to_int16_trunc, zfxr16, u16, "fisttps", false)
+X87_STORE(to_int32_trunc, zfxr32, u32, "fisttpl", false)
+X87_STORE(to_int64_trunc, zfxr64, u64, "fisttpll", false)
+
+// FLDZ, FLD1 and the constants, which the processor rounds per RC (SDM
+// Vol.1 §8.3.8).
+#define X87_CONST(name, insn)                                                  \
+  void Model::z__fpx_f80_##name(struct zfxr80 *rop, uint64_t cw) {             \
+    long double r;                                                             \
+    u16 sw;                                                                    \
+    {                                                                          \
+      HostX87 h(cw);                                                           \
+      asm volatile(insn : "=t"(r));                                            \
+      sw = h.status();                                                         \
+    }                                                                          \
+    x87_ret(rop, cw, sw, r);                                                   \
+  }
+
+X87_CONST(zzero, "fldz")
+X87_CONST(one, "fld1")
+X87_CONST(log2_10, "fldl2t")
+X87_CONST(log2_e, "fldl2e")
+X87_CONST(pi, "fldpi")
+X87_CONST(log10_2, "fldlg2")
+X87_CONST(ln_2, "fldln2")
+
+// ST(1) op ST(0), popped: FYL2X, FYL2XP1 and FPATAN of (a = ST(1), b =
+// ST(0)).
+#define X87_POPOP(name, insn)                                                  \
+  void Model::z__fpx_f80_##name(struct zfxr80 *rop, uint64_t cw, lbits a,      \
+                                lbits b) {                                     \
+    long double y = lbits_to_f80(a), x = lbits_to_f80(b), r;                   \
+    u16 sw;                                                                    \
+    {                                                                          \
+      HostX87 h(cw);                                                           \
+      asm volatile(insn : "=t"(r) : "0"(x), "u"(y) : "st(1)");                 \
+      sw = h.status();                                                         \
+    }                                                                          \
+    x87_ret(rop, cw, sw, r);                                                   \
+  }
+
+X87_POPOP(yl2x, "fyl2x")
+X87_POPOP(yl2xp1, "fyl2xp1")
+X87_POPOP(atan2, "fpatan")
+
+// FPTAN: tan(ST(0)) replaces ST(0), and 1.0 is pushed (the model pushes
+// __f80_one).
+void Model::z__fpx_f80_tan(struct zfxr80 *rop, uint64_t cw, lbits a) {
+  long double x = lbits_to_f80(a), one, t;
+  u16 sw;
+  {
+    HostX87 h(cw);
+    asm volatile("fptan" : "=t"(one), "=u"(t) : "0"(x));
+    sw = h.status();
+  }
+  x87_ret(rop, cw, sw, t);
 }
 
-void Model::z__f80_from_int32(lbits *rop, u64 a) {
-  f80_to_lbits(rop, (long double)(i32)a);
+// FSCALE: ST(0) * 2^trunc(ST(1)) of (a = ST(0), b = ST(1)).
+void Model::z__fpx_f80_scale(struct zfxr80 *rop, uint64_t cw, lbits a, lbits b) {
+  long double x = lbits_to_f80(a), y = lbits_to_f80(b), r;
+  u16 sw;
+  {
+    HostX87 h(cw);
+    asm volatile("fscale" : "=t"(r) : "0"(x), "u"(y));
+    sw = h.status();
+  }
+  x87_ret(rop, cw, sw, r);
 }
 
-void Model::z__f80_from_int64(lbits *rop, u64 a) {
-  f80_to_lbits(rop, (long double)(i64)a);
+// FXTRACT: the exponent replaces ST(0) and the significand is pushed.
+static void f80_extract(struct zfxr80 *rop, u64 cw, lbits a, bool exponent) {
+  long double x = lbits_to_f80(a), sig, exp;
+  u16 sw;
+  {
+    HostX87 h(cw);
+    asm volatile("fxtract" : "=t"(sig), "=u"(exp) : "0"(x));
+    sw = h.status();
+  }
+  x87_ret(rop, cw, sw, exponent ? exp : sig);
 }
 
-void Model::z__f80_from_int16(lbits *rop, u64 a) {
-  f80_to_lbits(rop, (long double)(i16)a);
+void Model::z__fpx_f80_extract_exponent(struct zfxr80 *rop, uint64_t cw, lbits a) {
+  f80_extract(rop, cw, a, true);
 }
 
-// Set the host FPU rounding mode based on the x87 control word RC field.
-static void sync_rounding_mode(u64 cw) {
-  set_rounding((cw >> 10) & 3);
+void Model::z__fpx_f80_extract_significand(struct zfxr80 *rop, uint64_t cw, lbits a) {
+  f80_extract(rop, cw, a, false);
 }
 
-// FIST/FISTP round per the RC field, FISTTP truncates.  A value too large
-// for the destination, an infinity or a NaN is an invalid operation; with
-// #IA masked the integer indefinite 100..00B is stored (SDM Vol.2A
-// FIST/FISTP and FISTTP, Description; Vol.1 §8.2.1).
-static u64 f80_to_int(long double v, int bits, bool trunc, u64 cw) {
-  if (!trunc) sync_rounding_mode(cw);
-  long double r = trunc ? truncl(v) : rintl(v);
-  long double lim = ldexpl(1.0L, bits - 1);
-  u64 mask = bits == 64 ? ~0ULL : (1ULL << bits) - 1;
-  if (__builtin_isnan(v) || !(r >= -lim && r < lim))
-    return (1ULL << (bits - 1)) & mask;
-  return (u64)(i64)r & mask;
+// FBLD and FBSTP.
+void Model::z__fpx_f80_from_bcd(struct zfxr80 *rop, uint64_t cw, lbits a) {
+  u8 bcd[10];
+  bits_to_bytes(a, bcd, 10);
+  long double r;
+  u16 sw;
+  {
+    HostX87 h(cw);
+    asm volatile("fbld %1" : "=t"(r) : "m"(bcd));
+    sw = h.status();
+  }
+  x87_ret(rop, cw, sw, r);
 }
 
-u64 Model::z__f80_to_int32(lbits a) { return f80_to_int(lbits_to_f80(a), 32, false, zx87_cw); }
-u64 Model::z__f80_to_int64(lbits a) { return f80_to_int(lbits_to_f80(a), 64, false, zx87_cw); }
-u64 Model::z__f80_to_int32_trunc(lbits a) { return f80_to_int(lbits_to_f80(a), 32, true, zx87_cw); }
-u64 Model::z__f80_to_int64_trunc(lbits a) { return f80_to_int(lbits_to_f80(a), 64, true, zx87_cw); }
-u64 Model::z__f80_to_int16(lbits a) { return f80_to_int(lbits_to_f80(a), 16, false, zx87_cw); }
-u64 Model::z__f80_to_int16_trunc(lbits a) { return f80_to_int(lbits_to_f80(a), 16, true, zx87_cw); }
-
-// x87 constants
-void Model::z__f80_zzero(lbits *rop, unit) {
-  f80_to_lbits(rop, 0.0L);
-}
-
-void Model::z__f80_one(lbits *rop, unit) {
-  f80_to_lbits(rop, 1.0L);
-}
-
-void Model::z__f80_log2_10(lbits *rop, unit) {
-  f80_to_lbits(rop, 3.32192809488736234787031942948939017749L);
-}
-
-void Model::z__f80_log2_e(lbits *rop, unit) {
-  f80_to_lbits(rop, 1.44269504088896340735992468100189213743L);
-}
-
-void Model::z__f80_pi(lbits *rop, unit) {
-  f80_to_lbits(rop, 3.14159265358979323846264338327950288420L);
-}
-
-void Model::z__f80_log10_2(lbits *rop, unit) {
-  f80_to_lbits(rop, 0.30102999566398119521373889472449302677L);
-}
-
-void Model::z__f80_ln_2(lbits *rop, unit) {
-  f80_to_lbits(rop, 0.69314718055994530941723212145817656808L);
-}
-
-
-// x87 transcendentals
-void Model::z__f80_sin(lbits *rop, lbits a) {
-  f80_to_lbits(rop, sinl(lbits_to_f80(a)));
-}
-
-void Model::z__f80_cos(lbits *rop, lbits a) {
-  f80_to_lbits(rop, cosl(lbits_to_f80(a)));
-}
-
-void Model::z__f80_tan(lbits *rop, lbits a) {
-  f80_to_lbits(rop, tanl(lbits_to_f80(a)));
-}
-
-void Model::z__f80_atan2(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, atan2l(lbits_to_f80(a), lbits_to_f80(b)));
-}
-
-void Model::z__f80_2xm1(lbits *rop, lbits a) {
-  f80_to_lbits(rop, exp2l(lbits_to_f80(a)) - 1.0L);
-}
-
-void Model::z__f80_scale(lbits *rop, lbits a, lbits b) {
-  // FSCALE: ST(0) * 2^trunc(ST(1))
-  long double base = lbits_to_f80(a);
-  long double exp_val = lbits_to_f80(b);
-  f80_to_lbits(rop, ldexpl(base, (int)truncl(exp_val)));
+void Model::z__fpx_f80_to_bcd(struct zfxr80 *rop, uint64_t cw, lbits a) {
+  long double x = lbits_to_f80(a);
+  u8 bcd[10];
+  u16 sw;
+  {
+    HostX87 h(cw);
+    asm volatile("fbstp %0" : "=m"(bcd) : "t"(x) : "st");
+    sw = h.status();
+  }
+  bytes_to_bits(&rop->zr, bcd, 10, 80);
+  rop->zf = x87_status(sw, cw, false);
 }
 
 // FPREM and FPREM1, exactly as their Operation (SDM Vol.2A):
@@ -1655,55 +1744,34 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest) {
   finish();
 }
 
-void Model::z__f80_prem(lbits *rop, lbits a, lbits b) { f80_prem(rop, a, b, false); }
-
-void Model::z__f80_prem1(lbits *rop, lbits a, lbits b) { f80_prem(rop, a, b, true); }
-
-void Model::z__f80_round(lbits *rop, lbits a) {
-  // FRNDINT rounds "depending on the current rounding mode (setting of the
-  // RC field of the FPU control word)" (SDM Vol.2A FRNDINT, Description).
-  sync_rounding_mode(zx87_cw);
-  f80_to_lbits(rop, rintl(lbits_to_f80(a)));
-}
-
-void Model::z__f80_yl2x(lbits *rop, lbits y, lbits x) {
-  f80_to_lbits(rop, lbits_to_f80(y) * log2l(lbits_to_f80(x)));
-}
-
-void Model::z__f80_yl2xp1(lbits *rop, lbits y, lbits x) {
-  f80_to_lbits(rop, lbits_to_f80(y) * log2l(lbits_to_f80(x) + 1.0L));
-}
-
-void Model::z__f80_from_bcd(lbits *rop, lbits a) {
-  // Convert 80-bit BCD (18 digits + sign) to long double
+// The result is f80_prem's; the status, which does not depend on how far
+// a partial step reduces, the host's.
+static void f80_prem_status(struct zfxr84 *rop, u64 cw, lbits a, lbits b, bool nearest) {
+  f80_prem(&rop->zr, a, b, nearest);
+  long double x = lbits_to_f80(a), y = lbits_to_f80(b), r;
+  u16 sw;
+  {
+    HostX87 h(cw);
+    if (nearest)
+      asm volatile("fprem1" : "=t"(r) : "0"(x), "u"(y));
+    else
+      asm volatile("fprem" : "=t"(r) : "0"(x), "u"(y));
+    sw = h.status();
+  }
   u8 bytes[10];
-  bits_to_bytes(a, bytes, 10);
-  long double result = 0;
-  for (int i = 8; i >= 0; i--) {
-    int hi = (bytes[i] >> 4) & 0xF;
-    int lo = bytes[i] & 0xF;
-    result = result * 100.0L + hi * 10 + lo;
-  }
-  if (bytes[9] & 0x80)
-    result = -result;
-  f80_to_lbits(rop, result);
+  bits_to_bytes(rop->zr, bytes, 10);
+  long double res;
+  memcpy(&res, bytes, 10);
+  // C1 is Q0 (bit 80), not a rounding direction: the result is exact.
+  rop->zf = x87_status(sw & ~0x0200, cw, f80_tiny(res));
 }
 
-void Model::z__f80_to_bcd(lbits *rop, lbits a) {
-  long double val = lbits_to_f80(a);
-  u8 bytes[10] = {};
-  bool neg = val < 0;
-  if (neg)
-    val = -val;
-  u64 ival = (u64)llrintl(val);
-  for (int i = 0; i < 9; i++) {
-    int lo = ival % 10; ival /= 10;
-    int hi = ival % 10; ival /= 10;
-    bytes[i] = (hi << 4) | lo;
-  }
-  if (neg)
-    bytes[9] = 0x80;
-  bytes_to_bits(rop, bytes, 10, 80);
+void Model::z__fpx_f80_prem(struct zfxr84 *rop, uint64_t cw, lbits a, lbits b) {
+  f80_prem_status(rop, cw, a, b, false);
+}
+
+void Model::z__fpx_f80_prem1(struct zfxr84 *rop, uint64_t cw, lbits a, lbits b) {
+  f80_prem_status(rop, cw, a, b, true);
 }
 
 enum zFPClass Model::z__f80_classify(lbits a) {
@@ -1717,21 +1785,6 @@ enum zFPClass Model::z__f80_classify(lbits a) {
     case FP_NORMAL: return zFP_Normal;
     default: return zFP_Unsupported;
   }
-}
-
-void Model::z__f80_extract_exponent(lbits *rop, lbits a) {
-  long double val = lbits_to_f80(a);
-  int exp;
-  frexpl(val, &exp);
-  f80_to_lbits(rop, (long double)(exp - 1));
-}
-
-void Model::z__f80_extract_significand(lbits *rop, lbits a) {
-  long double val = lbits_to_f80(a);
-  int exp;
-  long double sig = frexpl(val, &exp);
-  // Return significand with exponent 0 (biased 3FFF in x87)
-  f80_to_lbits(rop, sig * 2.0L);  // frexpl returns [0.5, 1.0), we want [1.0, 2.0)
 }
 
 // =========================================================================

@@ -367,10 +367,10 @@ struct ArchState {
     // x87 state as far as the model defines it: the control word but for
     // its reserved bits 15:13 and 7:6 (SDM Vol.1 Figure 8-6; APM Vol.1
     // Figure 6-4), which no manual defines after a load, TOP, the tags,
-    // and the contents of the valid registers.  The rest of the status
-    // word holds exception flags from the externs' arithmetic and condition
-    // codes that many instructions leave undefined.
-    if (((fcw ^ other.fcw) & ~0xE0C0) || ((fsw ^ other.fsw) & 0x3800) || ftw != other.ftw) {
+    // the exception flags, SF, ES and B, and the contents of the valid
+    // registers.  The condition codes are left: many instructions leave
+    // them undefined.
+    if (((fcw ^ other.fcw) & ~0xE0C0) || ((fsw ^ other.fsw) & 0xB8FF) || ftw != other.ftw) {
       fprintf(stderr, "  MISMATCH x87: kvm FCW=%04x FSW=%04x FTW=%02x"
               " sail FCW=%04x FSW=%04x FTW=%02x\n",
               fcw, fsw, ftw, other.fcw, other.fsw, other.ftw);

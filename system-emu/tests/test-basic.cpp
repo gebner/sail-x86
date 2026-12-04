@@ -3172,6 +3172,35 @@ TEST(sse_comis_signals_qnan) {
   }
 }
 
+TEST(x87_exception_flags) {
+  // FNINIT; FLD1; FLD1; FADDP; FLD1; FADDP; FLD1; FDIVRP: 1/3 sets PE,
+  // and C1 since it rounds up.
+  {
+    x86::Model model;
+    init_model(model);
+    u8 code[] = {0xDB, 0xE3, 0xD9, 0xE8, 0xD9, 0xE8, 0xDE, 0xC1, 0xD9, 0xE8, 0xDE, 0xC1,
+                 0xD9, 0xE8, 0xDE, 0xF1, 0xF4};
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ(model.zx87_sw & 0xC2FF, 0x0220U);
+    model.model_fini();
+  }
+  // FLD1; FLDZ; FDIVP after FNINIT: 1/0 sets ZE.  Unmasked, it also sets
+  // ES and B and leaves both registers and TOP as they were.
+  for (bool unmasked : {false, true}) {
+    x86::Model model;
+    init_model(model);
+    model.zx87_cw = unmasked ? 0x037B : 0x037F;
+    model.zx87_sw = 0;
+    model.zx87_tw = 0xFFFF;
+    u8 code[] = {0xD9, 0xE8, 0xD9, 0xEE, 0xDE, 0xF9, 0xF4};
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    u64 top = (model.zx87_sw >> 11) & 7;
+    ASSERT_EQ(model.zx87_sw & 0x80FF, unmasked ? 0x8084U : 0x0004U);
+    ASSERT_EQ(top, unmasked ? 6U : 7U);
+    model.model_fini();
+  }
+}
+
 static void enable_avx512(x86::Model &model) {
   model.zCR4 |= 1UL << 18;  // OSXSAVE
   model.zXCR0 = 0xE7;       // x87, SSE, AVX, opmask, ZMM_Hi256, Hi16_ZMM
@@ -3620,6 +3649,7 @@ int main() {
   run_test_sse_mxcsr_exception_flags();
   run_test_sse_unmasked_exception_xm();
   run_test_sse_comis_signals_qnan();
+  run_test_x87_exception_flags();
   run_test_evex_masked_lane_and_sae_suppress_flags();
   run_test_fxrstor_fxsave_xmm8_15_in_long_mode();
 

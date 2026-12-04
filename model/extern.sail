@@ -572,17 +572,55 @@ function __f64_exp2(x0) = fp_approx(x0, fpr64_take(__fpe_f64_exp2(MXCSR, x0)), f
 // x87 extended precision (f80)
 // =========================================================================
 
+// The x87 externs (__fpx_*) are pure: they take the control word, whose
+// PC and RC fields they compute under (the masks are ignored: they compute
+// the masked response), and return the result together with the status
+// the operation leaves: the exception flags in bits 5..0 (FSW layout; UE
+// also for an exact tiny result when FCW.UM is clear, as the unmasked
+// response reports it) and C1 in bit 6 (the result was rounded up).  The
+// wrappers with the __f80_* names (x87_fp_exceptions.sail) collect the
+// status for the instruction and handle unmasked exceptions.
+struct fxr16 = { r : word, f : bits(7) }
+struct fxr32 = { r : dword, f : bits(7) }
+struct fxr64 = { r : qword, f : bits(7) }
+struct fxr80 = { r : fp80, f : bits(7) }
+struct fxr84 = { r : bits(84), f : bits(7) }
+struct fxrcmp = { r : FPCompareResult, f : bits(7) }
+
 // Arithmetic
+val __fpx_f80_add : (word, fp80, fp80) -> fxr80
+val __fpx_f80_sub : (word, fp80, fp80) -> fxr80
+val __fpx_f80_mul : (word, fp80, fp80) -> fxr80
+val __fpx_f80_div : (word, fp80, fp80) -> fxr80
+val __fpx_f80_sqrt : (word, fp80) -> fxr80
+// FUCOM (quiet: IE only for an SNaN) and FCOM/FTST/FICOM (IE for any NaN)
+val __fpx_f80_compare : (word, fp80, fp80) -> fxrcmp
+val __fpx_f80_compare_sig : (word, fp80, fp80) -> fxrcmp
 val __f80_add : (fp80, fp80) -> fp80
 val __f80_sub : (fp80, fp80) -> fp80
 val __f80_mul : (fp80, fp80) -> fp80
 val __f80_div : (fp80, fp80) -> fp80
 val __f80_sqrt : fp80 -> fp80
+val __f80_compare : (fp80, fp80) -> FPCompareResult
+val __f80_compare_sig : (fp80, fp80) -> FPCompareResult
+// FABS and FCHS change only the sign and raise nothing.
 val __f80_abs : fp80 -> fp80
 val __f80_chs : fp80 -> fp80
-val __f80_compare : (fp80, fp80) -> FPCompareResult
 
 // Conversions to/from 80-bit extended precision
+val __fpx_f80_from_f32 : (word, dword) -> fxr80
+val __fpx_f80_from_f64 : (word, qword) -> fxr80
+val __fpx_f80_to_f32 : (word, fp80) -> fxr32
+val __fpx_f80_to_f64 : (word, fp80) -> fxr64
+val __fpx_f80_from_int16 : (word, word) -> fxr80
+val __fpx_f80_from_int32 : (word, dword) -> fxr80
+val __fpx_f80_from_int64 : (word, qword) -> fxr80
+val __fpx_f80_to_int16 : (word, fp80) -> fxr16
+val __fpx_f80_to_int32 : (word, fp80) -> fxr32
+val __fpx_f80_to_int64 : (word, fp80) -> fxr64
+val __fpx_f80_to_int16_trunc : (word, fp80) -> fxr16
+val __fpx_f80_to_int32_trunc : (word, fp80) -> fxr32
+val __fpx_f80_to_int64_trunc : (word, fp80) -> fxr64
 val __f80_from_f32 : dword -> fp80
 val __f80_from_f64 : qword -> fp80
 val __f80_to_f32 : fp80 -> dword
@@ -597,7 +635,14 @@ val __f80_to_int16_trunc : fp80 -> word
 val __f80_to_int32_trunc : fp80 -> dword
 val __f80_to_int64_trunc : fp80 -> qword
 
-// Constants
+// Constants, rounded per RC (SDM Vol.1 §8.3.8)
+val __fpx_f80_zero : word -> fxr80
+val __fpx_f80_one : word -> fxr80
+val __fpx_f80_log2_10 : word -> fxr80
+val __fpx_f80_log2_e : word -> fxr80
+val __fpx_f80_pi : word -> fxr80
+val __fpx_f80_log10_2 : word -> fxr80
+val __fpx_f80_ln_2 : word -> fxr80
 val __f80_zero : unit -> fp80
 val __f80_one : unit -> fp80
 val __f80_log2_10 : unit -> fp80
@@ -606,14 +651,26 @@ val __f80_pi : unit -> fp80
 val __f80_log10_2 : unit -> fp80
 val __f80_ln_2 : unit -> fp80
 
-// Classification
+// Classification (FXAM raises nothing)
 val __f80_classify : fp80 -> FPClass
 
 // Decomposition (used by FXTRACT)
+val __fpx_f80_extract_exponent : (word, fp80) -> fxr80
+val __fpx_f80_extract_significand : (word, fp80) -> fxr80
 val __f80_extract_exponent : fp80 -> fp80
 val __f80_extract_significand : fp80 -> fp80
 
-// Transcendental operations
+// Transcendental operations.  Their results are as accurate as the
+// implementation makes them (SDM Vol.1 §8.3.10) and differ between
+// processors: as opaque functions in extracted Lean they can be any.
+val __fpx_f80_yl2x : (word, fp80, fp80) -> fxr80
+val __fpx_f80_yl2xp1 : (word, fp80, fp80) -> fxr80
+val __fpx_f80_sin : (word, fp80) -> fxr80
+val __fpx_f80_cos : (word, fp80) -> fxr80
+val __fpx_f80_tan : (word, fp80) -> fxr80
+val __fpx_f80_atan2 : (word, fp80, fp80) -> fxr80
+val __fpx_f80_2xm1 : (word, fp80) -> fxr80
+val __fpx_f80_scale : (word, fp80, fp80) -> fxr80
 val __f80_yl2x : (fp80, fp80) -> fp80
 val __f80_yl2xp1 : (fp80, fp80) -> fp80
 val __f80_sin : fp80 -> fp80
@@ -626,11 +683,16 @@ val __f80_scale : (fp80, fp80) -> fp80
 // remainder of their Operation for exponents 64 or more apart, in bits
 // 79..0, and Q0, Q1, Q2 of the quotient and C2 (the reduction is
 // incomplete) in bits 80..83, all 0 for a NaN result.
+val __fpx_f80_prem : (word, fp80, fp80) -> fxr84
+val __fpx_f80_prem1 : (word, fp80, fp80) -> fxr84
+val __fpx_f80_round : (word, fp80) -> fxr80
 val __f80_prem : (fp80, fp80) -> bits(84)
 val __f80_prem1 : (fp80, fp80) -> bits(84)
 val __f80_round : fp80 -> fp80
 
 // BCD conversions (for FBLD/FBSTP)
+val __fpx_f80_from_bcd : (word, fp80) -> fxr80
+val __fpx_f80_to_bcd : (word, fp80) -> fxr80
 val __f80_from_bcd : fp80 -> fp80
 val __f80_to_bcd : fp80 -> fp80
 

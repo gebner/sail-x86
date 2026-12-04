@@ -74,9 +74,9 @@ function x87_finish_cc(opcode, modrm) = {
   x87_undefine_cc(x87_undefined_cc(opcode, modrm));
   // C1 reports a stack fault, as x87_stack_fault set it.  Otherwise it is
   // 0 after the loads, the stores, the arithmetic and the comparisons, FXCH,
-  // FCHS, FABS, FINCSTP and FDECSTP, which clear it or set it only for a
-  // result the externs rounded up, which they do not report (SDM Vol.2A,
-  // each "FPU Flags Affected").  The control instructions, FCMOVcc and FNOP
+  // FCHS, FABS, FINCSTP and FDECSTP, which clear it or set it for a result
+  // the externs rounded up (x87_fp_pending; SDM Vol.2A, each "FPU Flags
+  // Affected").  The control instructions, FCMOVcc and FNOP
   // leave it, FXAM and FPREM/FPREM1 set it to a sign or quotient bit, and
   // FFREE and FFREEP make it undefined (x87_undefined_cc).  Compatibility
   // encodings are normalized before reaching this code.
@@ -89,7 +89,7 @@ function x87_finish_cc(opcode, modrm) = {
     223 => ~(mem) & reg <= 4,
     _ => false,
   };
-  if ~(x87_stack_faulted | keeps_c1) then x87_sw[9] = 0b0;
+  if ~(x87_stack_faulted | keeps_c1) then x87_sw[9] = x87_fp_pending[6];
   if opcode == 0xD9 & ~(mem) then {
     match unsigned(modrm) {
       // C1 is undefined as well when C2 reports a trigonometric source out
@@ -183,10 +183,19 @@ function x87_check_second_result() =
 // the destination, ZF, PF and CF, is written: it "appears as if the
 // offending instruction has not been executed" (§4.9.2, p.4-25); "The
 // destination and the TOP are not changed." (APM Vol.1 Table 6-22).
-val x87_compare_eflags : int -> unit
-function x87_compare_eflags(sti) = {
+// FCOMI and FCOMIP (signaling) raise #IA for any NaN, FUCOMI and FUCOMIP
+// only for an SNaN.
+val x87_compare_eflags : (int, bool) -> unit
+function x87_compare_eflags(sti, signaling) = {
   OF = 0b0; SF = 0b0; AF = 0b0;
-  set_eflags_fp_compare(x87_operand(0), x87_operand(sti), false)
+  let a = x87_operand(0);
+  let b = x87_operand(sti);
+  match if signaling then __f80_compare_sig(a, b) else __f80_compare(a, b) {
+    FP_UNORDERED => { ZF = 0b1; PF = 0b1; CF = 0b1 },
+    FP_GT        => { ZF = 0b0; PF = 0b0; CF = 0b0 },
+    FP_LT        => { ZF = 0b0; PF = 0b0; CF = 0b1 },
+    FP_EQ        => { ZF = 0b1; PF = 0b0; CF = 0b0 },
+  }
 }
 
 // Write a computed result to ST(i): the indefinite after a masked stack
@@ -308,8 +317,8 @@ function dispatch_x87_d8(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src)),
-        3 => { x87_set_sw_cc(fp_compare(st0, src)); let _ = x87_pop() },
+        2 => x87_set_sw_cc(__f80_compare_sig(st0, src)),
+        3 => { x87_set_sw_cc(__f80_compare_sig(st0, src)); let _ = x87_pop() },
         4 => x87_write_result(0, fp_sub(st0, src)),
         5 => x87_write_result(0, fp_sub(src, st0)),
         6 => x87_write_result(0, fp_div(st0, src)),
@@ -320,9 +329,9 @@ function dispatch_x87_d8(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(x87_operand(0), x87_operand(sti))),
         1 => x87_write_result(0, fp_mul(x87_operand(0), x87_operand(sti))),
-        2 => x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti))),
+        2 => x87_set_sw_cc(__f80_compare_sig(x87_operand(0), x87_operand(sti))),
         3 => {
-          x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)));
+          x87_set_sw_cc(__f80_compare_sig(x87_operand(0), x87_operand(sti)));
           let _ = x87_pop()
         },
         4 => x87_write_result(0, fp_sub(x87_operand(0), x87_operand(sti))),
@@ -398,7 +407,7 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // FABS
             225 => x87_write_result(0, __f80_abs(x87_operand(0))),
             // FTST
-            228 => x87_set_sw_cc(fp_compare(x87_operand(0), __f80_zero())),
+            228 => x87_set_sw_cc(__f80_compare_sig(x87_operand(0), __f80_zero())),
             // FXAM — examine ST(0), set C3/C2/C0 for class, C1 for sign.
             // Empty is the register's tag, not a property of its contents;
             // C1 is the sign bit whether the register is empty or full.
@@ -486,7 +495,9 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             251 => match x87_trig_source(true) {
               Some(src) => {
                 x87_write_result(0, __f80_sin(src));
-                x87_push(if x87_stack_faulted then x87_indefinite else __f80_cos(src))
+                x87_push(if x87_stack_faulted then x87_indefinite else __f80_cos(src));
+                // C1 tells the rounding of one result; which is open.
+                if x87_fp_pending[5] == bitone then x87_fp_pending[6] = undefined
               },
               None() => (),
             },
@@ -527,8 +538,8 @@ function dispatch_x87_da(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src)),
-        3 => { x87_set_sw_cc(fp_compare(st0, src)); let _ = x87_pop() },
+        2 => x87_set_sw_cc(__f80_compare_sig(st0, src)),
+        3 => { x87_set_sw_cc(__f80_compare_sig(st0, src)); let _ = x87_pop() },
         4 => x87_write_result(0, fp_sub(st0, src)),
         5 => x87_write_result(0, fp_sub(src, st0)),
         6 => x87_write_result(0, fp_div(st0, src)),
@@ -604,8 +615,8 @@ function dispatch_x87_db(modrm, operand, _) = {
             raise_UD()
           }
         },
-        5 => x87_compare_eflags(sti),
-        6 => x87_compare_eflags(sti),
+        5 => x87_compare_eflags(sti, false),
+        6 => x87_compare_eflags(sti, true),
         7 => raise_UD(),
       }
     },
@@ -627,8 +638,8 @@ function dispatch_x87_dc(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src)),
-        3 => { x87_set_sw_cc(fp_compare(st0, src)); let _ = x87_pop() },
+        2 => x87_set_sw_cc(__f80_compare_sig(st0, src)),
+        3 => { x87_set_sw_cc(__f80_compare_sig(st0, src)); let _ = x87_pop() },
         4 => x87_write_result(0, fp_sub(st0, src)),
         5 => x87_write_result(0, fp_sub(src, st0)),
         6 => x87_write_result(0, fp_div(st0, src)),
@@ -721,8 +732,8 @@ function dispatch_x87_de(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src)),
-        3 => { x87_set_sw_cc(fp_compare(st0, src)); let _ = x87_pop() },
+        2 => x87_set_sw_cc(__f80_compare_sig(st0, src)),
+        3 => { x87_set_sw_cc(__f80_compare_sig(st0, src)); let _ = x87_pop() },
         4 => x87_write_result(0, fp_sub(st0, src)),
         5 => x87_write_result(0, fp_sub(src, st0)),
         6 => x87_write_result(0, fp_div(st0, src)),
@@ -748,7 +759,7 @@ function dispatch_x87_de(modrm, src, _) = {
         // DE D8+i encodings are reserved
         3 => {
           if modrm_val == 217 then {
-            x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(1)));
+            x87_set_sw_cc(__f80_compare_sig(x87_operand(0), x87_operand(1)));
             let _ = x87_pop();
             let _ = x87_pop()
           } else {
@@ -827,12 +838,12 @@ function dispatch_x87_df(modrm, operand, _) = {
         },
         // FUCOMIP — unordered compare, set RFLAGS, pop
         5 => {
-          x87_compare_eflags(sti);
+          x87_compare_eflags(sti, false);
           let _ = x87_pop()
         },
         // FCOMIP — compare, set RFLAGS, pop
         6 => {
-          x87_compare_eflags(sti);
+          x87_compare_eflags(sti, true);
           let _ = x87_pop()
         },
         _ => raise_UD(),
@@ -990,10 +1001,12 @@ function dispatch_x87(encoded_opcode, pfx) = {
   check_cr0_x87();
   // A fault leaves the status word as it was: the stack-fault flags an
   // operand read may have set before a store faults are undone.  An
-  // unmasked stack fault ends the instruction with its flags set and no
-  // register changed.
+  // unmasked stack fault or pre-computation exception ends the instruction
+  // with its flags set and no register changed (x87_fp_exceptions.sail).
+  // The status the externs return is merged when the instruction completes.
   let saved_sw = x87_sw;
   x87_stack_faulted = false;
+  x87_fp_pending = zeros();
   let completed : bool = try {
     match op {
       216 => dispatch_x87_d8(modrm, operand, pfx),
@@ -1015,8 +1028,11 @@ function dispatch_x87(encoded_opcode, pfx) = {
   // undefined are undefined as well: "C0, C2, C3 Undefined." (SDM Vol.2A
   // FLD, p.3-352, and the other entries) and "C0 U" (APM Vol.5) do not
   // depend on the exception.  C1 is the fault's (Vol.1 §8.5.1.1).
-  if completed then x87_finish_cc(opcode, modrm)
-  else x87_undefine_cc(x87_undefined_cc(opcode, modrm));
+  if completed then {
+    x87_sw[5..0] = x87_sw[5..0] | x87_fp_pending[5..0];
+    x87_update_es();
+    x87_finish_cc(opcode, modrm)
+  } else x87_undefine_cc(x87_undefined_cc(opcode, modrm));
   if x87_stack_control(encoded_opcode, encoded_modrm) then x87_forget_last()
   else if ~(x87_control(encoded_opcode, encoded_modrm)) then
     x87_record_last(encoded_opcode, encoded_modrm, operand, ~(completed));

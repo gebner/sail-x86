@@ -107,7 +107,8 @@ int main() {
   changed.mxcsr ^= 0x3F;
   expect(!original.compare(changed), "MXCSR exception flags");
 
-  // x87: the control word, TOP, the tags, and the valid registers.
+  // x87: the control word, TOP, the exception flags, SF, ES and B, the
+  // tags, and the valid registers.
   changed = original;
   changed.fcw ^= 0x0C00;
   expect(!original.compare(changed), "x87 control word");
@@ -115,8 +116,11 @@ int main() {
   changed.fsw ^= 0x0800;
   expect(!original.compare(changed), "x87 TOP");
   changed = original;
-  changed.fsw ^= 0x473F;
-  expect(original.compare(changed), "x87 condition codes and exception flags");
+  changed.fsw ^= 0x4700;
+  expect(original.compare(changed), "x87 condition codes");
+  changed = original;
+  changed.fsw ^= 0x0020;
+  expect(!original.compare(changed), "x87 exception flags");
   changed = original;
   changed.st[3][9] ^= 0x80;
   expect(original.compare(changed), "empty x87 register");

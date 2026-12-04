@@ -176,6 +176,7 @@ validity matches SDM (some are invalid in 64-bit mode).
 - [x] FPTAN, FPATAN — verified: D9 F2 (FPTAN: tan + push 1.0), D9 F3 (FPATAN: atan2 + pop)
 - [x] F2XM1 (2^x - 1) — verified: D9 F0
 - [x] FYL2X, FYL2XP1 (y * log2(x), y * log2(x+1)) — verified: D9 F1, D9 F9
+- [x] Transcendental results are the host x87's (the C emulator runs the instruction itself); they differ between processors, so the model's externs are opaque functions of the control word and operands
 
 #### 1.2.4 Comparison
 - [x] FCOM, FCOMP, FCOMPP — verified: D8/2,3 (f32), DC/2,3 (f64), DE D9 (FCOMPP); fixed memory FCOM bug
@@ -838,7 +839,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 ### 3.5 x87 FPU Registers
 - [x] ST(0)-ST(7) (80-bit extended precision) — verified: x87_ST vector, TOP-relative addressing
 - [x] FPU control word (precision, rounding, exception masks) — verified: x87_cw, default 0x037F
-- [x] FPU status word (TOP, condition codes C0-C3, exception flags) — verified: x87_sw, TOP at bits 13:11
+- [x] FPU status word (TOP, condition codes C0-C3, exception flags) — verified: x87_sw, TOP at bits 13:11; exception flags, SF, ES/B and C1 (rounded up) from the x87 externs (x87_fp_exceptions.sail), compared with hardware by the KVM harness
 - [x] FPU tag word (valid/zero/special/empty per register) — verified: x87_tw, 2-bit tags
 - [N/A] Last instruction/operand pointers — x87 FIP/FDP not modeled (no x87 exception delivery)
 
@@ -1034,8 +1035,8 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] Denormals-are-zeros (MXCSR.DAZ) — verified + KVM FP Edge tests
 
 ### 7.2 FP Exception Reporting
-- [N/A] FP exception flag reporting (IE, DE, ZE, OE, UE, PE) — all FP exceptions are always masked; exception flags set by host FPU via C++ externals but not explicitly checked by Sail model
-- [N/A] Masked vs unmasked exception behavior — unmasked FP exceptions (#MF/#XM delivery) not modeled; all exceptions masked
+- [x] FP exception flag reporting (IE, DE, ZE, OE, UE, PE) — SSE/AVX: the __fpe_* externs return the flags for MXCSR (simd_fp_exceptions.sail); x87: the __fpx_* externs, pure functions of the control word and operands run on the host x87, return the flags and C1 for FSW (x87_fp_exceptions.sail); KVM compares both with hardware
+- [x] Masked vs unmasked exception behavior — SSE/AVX: destinations unaltered and #XM/#UD; x87: unmasked IE/DE/ZE leave registers, TOP and memory unchanged, unmasked OE/UE leave a register destination undefined (biased result) and store nothing to memory, ES/B set; #MF delivery not yet modeled
 
 ### 7.3 x87 vs SSE FP Differences
 - [x] x87 uses 80-bit internal precision — verified: x87_ST stores 80-bit extended precision values
