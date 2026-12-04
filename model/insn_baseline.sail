@@ -86,6 +86,17 @@ function desc_privilege_ok(desc_hi, selector) = {
   }
 }
 
+// The processor's identity in CPUID: the vendor string, family, model and
+// stepping, the brand string, the cache and TLB descriptors and the
+// frequencies differ from one processor to the next, so the model leaves
+// each of them undefined, and a program cannot rely on the values below.
+// (The C emulator resolves the undefined choice to false and returns them.)
+val cpuid_identity : dword -> dword
+function cpuid_identity(v) = {
+  let other : bool = undefined;
+  if other then undefined else v
+}
+
 // CPUID — returns (EAX, EBX, ECX, EDX) for a given leaf/subleaf.
 // Feature-dependent leaves are built from has_* registers and XCR0.
 val cpuid : (dword, dword) -> (dword, dword, dword, dword)
@@ -100,12 +111,15 @@ function cpuid(leaf, subleaf) = {
     // select code paths based on the vendor string. Presenting as a
     // genuine Intel CPU ensures the same feature negotiation that would
     // happen on real hardware.
-    0 => (if has_amx_tile then 0x0000001E else 0x00000016, 0x756E6547, 0x6C65746E, 0x49656E69),
+    0 => (if has_amx_tile then 0x0000001E else 0x00000016,
+          cpuid_identity(0x756E6547), cpuid_identity(0x6C65746E), cpuid_identity(0x49656E69)),
 
     // Leaf 1: Family/Model/Stepping, feature bits
     1 => {
-      let eax : dword = 0x000506E3;  // Family 6, Model 5E, Stepping 3
-      let ebx : dword = 0x00010800;  // CLFLUSH=8, max logical=1
+      let eax : dword = cpuid_identity(0x000506E3);  // Family 6, Model 5E, Stepping 3
+      // CLFLUSH line size 8 (64 bytes), max logical 1, brand index and
+      // initial APIC ID 0
+      let ebx : dword = cpuid_identity(0x00010800);
 
       // ECX: built dynamically from has_* flags and CR4/XCR0
       var ecx : dword = 0x00000000;
@@ -135,10 +149,12 @@ function cpuid(leaf, subleaf) = {
     },
 
     // Leaf 2: Cache/TLB descriptors
-    2 => (0x76036301, 0x00F0B5FF, 0x00000000, 0x00C30000),
+    2 => (cpuid_identity(0x76036301), cpuid_identity(0x00F0B5FF),
+          cpuid_identity(0x00000000), cpuid_identity(0x00C30000)),
 
     // Leaf 4: Deterministic cache parameters — no more caches
-    4 => (0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    4 => (cpuid_identity(0x00000000), cpuid_identity(0x00000000),
+          cpuid_identity(0x00000000), cpuid_identity(0x00000000)),
 
     // Leaf 7: Structured extended feature flags
     7 => {
@@ -264,11 +280,13 @@ function cpuid(leaf, subleaf) = {
     // Leaf 0x15: Time Stamp Counter / Core Crystal Clock
     // EAX = denominator, EBX = numerator, ECX = crystal frequency (Hz)
     // TSC freq = crystal_freq * numerator / denominator = 25MHz * 40 / 1 = 1GHz
-    21 => (0x00000001, 0x00000028, 0x017D7840, 0x00000000),
+    21 => (cpuid_identity(0x00000001), cpuid_identity(0x00000028),
+           cpuid_identity(0x017D7840), cpuid_identity(0x00000000)),
 
     // Leaf 0x16: Processor Frequency Information (MHz)
     // EAX = base freq, EBX = max freq, ECX = bus freq
-    22 => (0x000003E8, 0x000003E8, 0x00000064, 0x00000000),
+    22 => (cpuid_identity(0x000003E8), cpuid_identity(0x000003E8),
+           cpuid_identity(0x00000064), cpuid_identity(0x00000000)),
 
     // Leaf 0x80000000: Max extended leaf
     2147483648 => (0x80000008, 0x00000000, 0x00000000, 0x00000000),
@@ -289,9 +307,12 @@ function cpuid(leaf, subleaf) = {
     },
 
     // Leaves 0x80000002-0x80000004: Processor brand string "Sail x86-64 Emulator"
-    2147483650 => (0x6C696153, 0x36387820, 0x2034362D, 0x6C756D45),
-    2147483651 => (0x726F7461, 0x00000000, 0x00000000, 0x00000000),
-    2147483652 => (0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    2147483650 => (cpuid_identity(0x6C696153), cpuid_identity(0x36387820),
+                   cpuid_identity(0x2034362D), cpuid_identity(0x6C756D45)),
+    2147483651 => (cpuid_identity(0x726F7461), cpuid_identity(0x00000000),
+                   cpuid_identity(0x00000000), cpuid_identity(0x00000000)),
+    2147483652 => (cpuid_identity(0x00000000), cpuid_identity(0x00000000),
+                   cpuid_identity(0x00000000), cpuid_identity(0x00000000)),
 
     // Leaf 0x80000007: Advanced power management — invariant TSC (bit 8)
     2147483655 => (0x00000000, 0x00000000, 0x00000000, 0x00000100),
