@@ -1980,6 +1980,63 @@ TEST(far_pointer_load_fault_preserves_destination) {
   }
 }
 
+TEST(iret_64bit_checks) {
+  // SDM Vol.2A IRET, IA-32e-MODE: 64-bit mode pops SS:RSP at every
+  // operand size; a return to an outer level nulls data segments the new
+  // CPL may not use; the code descriptor's DPL must match the RPL.
+  auto desc = [](x86::Model &m, int index, u32 type, int dpl, bool l, bool db) {
+    m.phys_mem.write32(0x9000 + index * 8, 0xFFFF);
+    m.phys_mem.write32(0x9000 + index * 8 + 4,
+                       (type << 8) | (1U << 12) | (dpl << 13) | (1U << 15) |
+                       (0xFU << 16) | (l ? 1U << 21 : 0) | (db ? 1U << 22 : 0) | (1U << 23));
+  };
+  struct Case { const char *name; bool q; u16 cs; u16 ss; int cs_dpl; u32 vector; u32 err; };
+  const Case cases[] = {
+    {"IRETD same CPL", false, 0x08, 0x10, 0, 0, 0},
+    {"IRETQ to CPL 3", true, 0x1B, 0x23, 3, 0, 0},
+    {"IRETQ, DPL != RPL", true, 0x18, 0x10, 3, 13, 0x18},
+    {"IRETQ, SS RPL != RPL", true, 0x1B, 0x20, 3, 13, 0x20},
+  };
+  for (const Case &c : cases) {
+    x86::Model model;
+    init_model(model);
+    desc(model, 1, 0xB, 0, true, false);
+    desc(model, 2, 0x3, 0, false, true);
+    desc(model, 3, 0xB, c.cs_dpl, true, false);
+    desc(model, 4, 0x3, 3, false, true);
+    model.zGDTR_base = 0x9000;
+    model.zGDTR_limit = 0x27;
+    model.zSegReg.data[x86::SEG_DS] = 0x10;
+    model.zSegCache.data[x86::SEG_DS].zseg_dpl = 0;
+    u64 sp = 0x8000;
+    unsigned w = c.q ? 8 : 4;
+    const u64 frame[] = {0x7000, c.cs, 0x202, 0x7800, c.ss};
+    for (unsigned i = 0; i < 5; i++)
+      c.q ? model.phys_mem.write64(sp + i * w, frame[i])
+          : model.phys_mem.write32(sp + i * w, (u32)frame[i]);
+    model.zGPR.data[4] = sp;
+    const u8 code[] = {0x48, 0xCF};
+    model.phys_mem.write_bytes(0x6000, c.q ? code : code + 1, c.q ? 2 : 1);
+    model.zRIP = 0x6000;
+    model.zstep(UNIT);
+    if (c.vector) {
+      ASSERT_EQ(model.zfault_pending, true);
+      ASSERT_EQ((u64)model.zfault_vector, (u64)c.vector);
+      ASSERT_EQ((u64)model.zfault_error_code, (u64)c.err);
+    } else {
+      ASSERT_EQ(model.zfault_pending, false);
+      ASSERT_EQ((u64)model.zRIP, 0x7000UL);
+      ASSERT_EQ((u64)model.zGPR.data[4], 0x7800UL);
+      ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_CS], (u64)c.cs);
+      ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_SS], (u64)c.ss);
+      ASSERT_EQ((u64)model.zcur_cpl, (u64)(c.cs & 3));
+      ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_DS], (c.cs & 3) ? 0UL : 0x10UL);
+      ASSERT_EQ((u64)model.zSegCache.data[x86::SEG_DS].zseg_present, (c.cs & 3) ? 0UL : 1UL);
+    }
+    model.model_fini();
+  }
+}
+
 TEST(protected_mode_far_jmp_ea) {
   // Far JMP (EA) in protected mode:
   // Set up GDT with a flat 32-bit code segment at selector 0x08.
@@ -3724,6 +3781,7 @@ int main() {
   run_test_legacy_retf_outer_parameters_and_faults();
   run_test_ldt_cached_descriptor_lookup();
   run_test_lldt_descriptor_validation();
+  run_test_iret_64bit_checks();
   run_test_protected_mode_far_jmp_ea();
   run_test_protected_mode_far_jmp_ff5();
 

@@ -813,6 +813,109 @@ function restore_iret_flags(os, image, old_cpl, protected_return) = {
   }
 }
 
+// IRET in protected and IA-32e mode without a task switch (SDM Vol.2A
+// IRET, PROTECTED-MODE, IA-32e-MODE and the RETURN-TO-* procedures with
+// the Protected Mode and 64-Bit Mode Exceptions; APM Vol.3 IRET).  In
+// 64-bit mode SS:RSP is popped at every privilege, elsewhere only on a
+// return to an outer level.  All checks precede any change of segments,
+// privilege or flags; descriptor accessed bits are set last of all
+// faulting steps.  Choices between the manuals:
+//   - a null SS returning to 64-bit mode below CPL 3 whose RPL is not the
+//     new CPL is #GP(0) in the SDM only;
+//   - a not-present SS is #SS(0) in the SDM's IRET exception list and
+//     #SS(selector) in the RET pseudocode and the APM;
+//   - a code segment with both L and D set is #GP(selector) in the SDM;
+//     the APM reserves the combination without listing a fault;
+//   - returning to a 16-bit stack loads only SP: ESP[31:16] keep a value
+//     of the processor's choosing (the old ESP's on current hardware).
+val exec_protected_iret : forall 'os, 'os in {16, 32, 64}. int('os) -> unit
+function exec_protected_iret(os) = {
+  let old_cpl = cur_cpl;
+  let ia32e = EFER[10] == 0b1;
+  let ip : qword = zero_extend(pop(os));
+  let cs : word = pop(os)[15..0];
+  let flags : qword = zero_extend(pop(os));
+  if ~(ia32e) & old_cpl == 0 & flags[17] == bitone then {
+    iret_to_vm86(ip, cs, flags);
+    return ()
+  };
+  let rpl : cpl_t = unsigned(cs[1..0]);
+  let pop_stack = rpl > old_cpl | cur_mode == LongMode;
+  var sp : qword = zeros();
+  var ss : word = zeros();
+  if pop_stack then {
+    sp = zero_extend(pop(os));
+    ss = pop(os)[15..0]
+  };
+
+  if cs[15..2] == zeros() then raise_GP0();
+  let code = read_descriptor(cs);
+  let err = selector_error_code(cs);
+  if code.seg_s == 0b0 | code.seg_type[3] == 0b0 | rpl < old_cpl then
+    throw Fault(EXN_GP, err);
+  if (code.seg_type[2] == 0b1 & code.seg_dpl > rpl) |
+     (code.seg_type[2] == 0b0 & code.seg_dpl != rpl) then
+    throw Fault(EXN_GP, err);
+  let l_and_d_allowed : bool = undefined;
+  if ia32e & code.seg_l == 0b1 & code.seg_db == 0b1 & ~(l_and_d_allowed) then
+    throw Fault(EXN_GP, err);
+  if code.seg_present == 0b0 then throw Fault(EXN_NP, err);
+  let to_64 = ia32e & code.seg_l == 0b1;
+
+  let ss_null = ss[15..2] == zeros();
+  var stack : SegDescCache = SegCache[SS];
+  if pop_stack then {
+    if ss_null then {
+      if ~(to_64) | rpl == 3 then raise_GP0();
+      let null_rpl_ignored : bool = undefined;
+      if unsigned(ss[1..0]) != rpl & ~(null_rpl_ignored) then raise_GP0()
+    } else {
+      stack = read_descriptor(ss);
+      let ss_err = selector_error_code(ss);
+      if unsigned(ss[1..0]) != rpl | stack.seg_dpl != rpl |
+         stack.seg_s == 0b0 | stack.seg_type[3] == 0b1 |
+         stack.seg_type[1] == 0b0 then throw Fault(EXN_GP, ss_err);
+      let np_error_zero : bool = undefined;
+      if stack.seg_present == 0b0 then
+        throw Fault(EXN_SS, if np_error_zero then zeros() else ss_err)
+    }
+  };
+
+  if to_64 then {
+    if ~(is_canonical_linear(ip)) then raise_GP0()
+  } else if unsigned(ip) > unsigned(code.seg_limit) then raise_GP0();
+
+  let accessed_code = access_segment_descriptor(cs, code);
+  if pop_stack & ~(ss_null) then stack = access_segment_descriptor(ss, stack);
+
+  write_segreg(CS, cs);
+  SegCache[CS] = accessed_code;
+  if ia32e then set_mode(if to_64 then LongMode else CompatibilityMode);
+  cur_cpl = rpl;
+  restore_iret_flags(os, flags, old_cpl, true);
+  if pop_stack then {
+    write_segreg(SS, ss);
+    if ss_null then null_segment(SS) else SegCache[SS] = stack;
+    if ~(to_64) & stack.seg_db == 0b0 & ~(ss_null) then {
+      let high : bits(48) = undefined;
+      v(RSP) = high @ sp[15..0]
+    } else v(RSP) = sp
+  };
+  if rpl > old_cpl then
+    foreach (seg from 0 to 5) {
+      if seg != CS & seg != SS then {
+        let desc = SegCache[seg];
+        if read_segreg(seg)[15..2] == zeros() |
+           (desc.seg_dpl < rpl &
+            (desc.seg_type[3] == 0b0 | desc.seg_type[2] == 0b0)) then {
+          write_segreg(seg, 0x0000);
+          null_segment(seg)
+        }
+      }
+    };
+  next_rip = Some(ip)
+}
+
 // Legacy protected-mode RETF. SDM Vol.2B RET, Protected Mode and
 // RETURN-TO-SAME/OUTER-PRIVILEGE-LEVEL, pp.4-571--4-575. In particular,
 // a not-present return CS must fault before its descriptor is installed.
@@ -1985,91 +2088,29 @@ function decode_execute() = {
       },
 
       // CF: IRET/IRETD/IRETQ — Interrupt Return
-      // Real mode: pop IP, CS, FLAGS (3 words, no SP/SS).
-      // Protected mode same-privilege: pop EIP, CS, EFLAGS (no ESP/SS).
-      // Protected mode outer-privilege: also pop ESP, SS.
-      // 64-bit mode: always pop RIP, CS, RFLAGS, RSP, SS (SDM Vol.2 IRET).
+      // Real mode: pop IP, CS, FLAGS (SDM Vol.2A IRET, REAL-ADDRESS-MODE;
+      // #GP(0) if the return IP is beyond CS.limit).  Virtual-8086 mode:
+      // iret_in_vm86; protected and IA-32e mode: exec_protected_iret.
       207 => {
         let os = opsize(pfx);
-        let iret_cpl = cur_cpl;
-        let protected_return = cur_mode != RealMode;
         if cur_mode == Virtual8086Mode then {
           assert(os == 16 | os == 32);
           iret_in_vm86(os);
           return ()
         };
-        if NT == 0b1 & cur_mode != RealMode then raise_GP0();
-        if os == 16 | os == 32 then {
-          // IRET/IRETD (16/32-bit operand size)
-          let new_ip    = pop(os);
-          let new_cs    = pop(os);
-          let new_flags = pop(os);
-          if os == 32 & cur_cpl == 0 & cur_mode != RealMode & zero_extend(64, new_flags)[17] == bitone then {
-            iret_to_vm86(zero_extend(new_ip), new_cs[15..0], zero_extend(new_flags));
-            return ()
-          };
-          let return_rpl : cpl_t = unsigned(new_cs[1..0]);
-
-          // Prepare an outer stack descriptor before changing CS: its
-          // accessed-bit write may #PF and must leave the old segments intact.
-          let outer_return = cur_mode != RealMode & return_rpl > cur_cpl;
-          var outer_sp : qword = 0x0000000000000000;
-          var outer_ss : word = 0x0000;
-          if outer_return then {
-            outer_sp = zero_extend(pop(os));
-            let ss_image = pop(os);
-            outer_ss = ss_image[15..0];
-            let _ = access_segment_descriptor(outer_ss, read_descriptor(outer_ss))
-          };
-          next_rip = Some(zero_extend(new_ip));
-          load_segment_register(CS, new_cs[15..0]);
-          if outer_return then {
-            v(RSP) = outer_sp;
-            load_segment_register(SS, outer_ss)
-          };
-
-          // In real mode, CPL is always 0 (no privilege levels).
-          // In protected mode, set CPL from the return CS selector RPL.
-          if cur_mode != RealMode then cur_cpl = return_rpl;
-          // 16-bit IRET only modifies lower 16 flags bits; 32-bit replaces all,
-          // RF included (SDM IRET: "EFLAGS(RF, AC, ID) := tempEFLAGS"), which
-          // is how a debug handler resumes past an instruction breakpoint.
-          restore_iret_flags(os, zero_extend(new_flags), iret_cpl, protected_return)
-        } else {
-          let new_rip    = pop(os);
-          let new_cs     = pop(os);
-          let new_rflags = pop(os);
-          let new_rsp    = pop(os);
-          let new_ss     = pop(os);
-          next_rip = Some(new_rip);
-
-          // Load CS selector and descriptor cache from GDT.
-          // Implicit supervisor access (SDM Vol.3A §4.6).
-          let sel_offset : qword = zero_extend(new_cs[15..3] @ 0b000);
-          let desc_lo : dword = read_mem_implicit(GDTR_base + sel_offset);
-          let desc_hi : dword = read_mem_implicit(GDTR_base + sel_offset + 4);
-          let code_desc = access_segment_descriptor(new_cs[15..0], parse_seg_descriptor(desc_lo, desc_hi));
-          let ss_sel_offset : qword = zero_extend(new_ss[15..3] @ 0b000);
-          let ss_desc_lo : dword = read_mem_implicit(GDTR_base + ss_sel_offset);
-          let ss_desc_hi : dword = read_mem_implicit(GDTR_base + ss_sel_offset + 4);
-          let stack_desc = access_segment_descriptor(new_ss[15..0], parse_seg_descriptor(ss_desc_lo, ss_desc_hi));
-          write_segreg(CS, new_cs[15..0]);
-          SegCache[CS] = code_desc;
-          set_mode(if SegCache[CS].seg_l == 0b1 then LongMode else CompatibilityMode);
-
-          cur_cpl = unsigned(new_cs[1..0]);
-          restore_iret_flags(os, new_rflags, iret_cpl, protected_return);
-          v(RSP) = new_rsp;
-          // Load SS selector *and* descriptor cache from the GDT (SDM Vol.2
-          // IRET: on return to outer privilege the hidden part of SS —
-          // including D/B for stack address size — must be reloaded, not
-          // just the visible selector).  Without this, IRETQ from a 64-bit
-          // kernel to a 32-bit compat-mode process leaves SegCache[SS].seg_db
-          // at whatever stale value it held, so user-mode POP/PUSH read from
-          // (ESP & 0xFFFF) instead of ESP.
-          write_segreg(SS, new_ss[15..0]);
-          SegCache[SS] = stack_desc;
-        }
+        if cur_mode != RealMode then {
+          if NT == 0b1 then raise_GP0();
+          exec_protected_iret(os);
+          return ()
+        };
+        assert(os == 16 | os == 32);
+        let new_ip    = pop(os);
+        let new_cs    = pop(os);
+        let new_flags = pop(os);
+        if unsigned(new_ip) > unsigned(SegCache[CS].seg_limit) then raise_GP0();
+        next_rip = Some(zero_extend(new_ip));
+        load_segment_register(CS, new_cs[15..0]);
+        restore_iret_flags(os, zero_extend(new_flags), cur_cpl, false)
       },
 
       // D0: Group 2 — shift r/m8 by 1
