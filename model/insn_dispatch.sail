@@ -916,11 +916,15 @@ function exec_protected_iret(os) = {
   next_rip = Some(ip)
 }
 
-// Legacy protected-mode RETF. SDM Vol.2B RET, Protected Mode and
-// RETURN-TO-SAME/OUTER-PRIVILEGE-LEVEL, pp.4-571--4-575. In particular,
-// a not-present return CS must fault before its descriptor is installed.
-val exec_legacy_retf : ({16, 32}, option(word)) -> unit
-function exec_legacy_retf(os, maybe_imm) = {
+// Protected-mode and IA-32e-mode RETF.  SDM Vol.2B RET, Protected Mode,
+// IA-32e Mode and RETURN-TO-SAME/OUTER-PRIVILEGE-LEVEL, pp.4-571--4-575.
+// In particular, a not-present return CS must fault before its
+// descriptor is installed.  As for IRET (exec_protected_iret), a code
+// segment with L and D both set is a fault of the SDM only, and a null SS
+// is allowed on a return to 64-bit mode below CPL 3.
+val exec_protected_retf : forall 'os, 'os in {16, 32, 64}. (int('os), option(word)) -> unit
+function exec_protected_retf(os, maybe_imm) = {
+  let ia32e = EFER[10] == 0b1;
   let sas = stack_addr_size();
   let old_sp : qword = zero_extend(v(sas, RSP));
   let adjustment : word = match maybe_imm { Some(i) => i, None() => 0x0000 };
@@ -935,26 +939,37 @@ function exec_legacy_retf(os, maybe_imm) = {
   if (code.seg_type[2] == 0b1 & code.seg_dpl > rpl) |
      (code.seg_type[2] == 0b0 & code.seg_dpl != rpl) then
     throw Fault(EXN_GP, err);
+  let l_and_d_allowed : bool = undefined;
+  if ia32e & code.seg_l == 0b1 & code.seg_db == 0b1 & ~(l_and_d_allowed) then
+    throw Fault(EXN_GP, err);
   if code.seg_present == 0b0 then throw Fault(EXN_NP, err);
+  let to_64 = ia32e & code.seg_l == 0b1;
+  let ip_ok : bool = if to_64 then is_canonical_linear(ip)
+                     else unsigned(ip) <= unsigned(code.seg_limit);
   var accessed_code = code;
 
   if rpl > cur_cpl then {
     check_seg_limit(SS, old_sp, 4 * (os / 8) + unsigned(adjustment));
     v(sas, RSP) = v(sas, RSP) + zero_extend(adjustment);
     let (sp, ss) = pop_far_pointer(os);
-    if ss[15..2] == zeros() then raise_GP0();
-    let stack = read_descriptor(ss);
-    let ss_err = selector_error_code(ss);
-    if unsigned(ss[1..0]) != rpl | stack.seg_dpl != rpl |
-       stack.seg_s == 0b0 | stack.seg_type[3] == 0b1 |
-       stack.seg_type[1] == 0b0 then throw Fault(EXN_GP, ss_err);
-    if stack.seg_present == 0b0 then throw Fault(EXN_SS, ss_err);
-    if unsigned(ip) > unsigned(code.seg_limit) then raise_GP0();
+    let ss_null = ss[15..2] == zeros();
+    var stack : SegDescCache = SegCache[SS];
+    if ss_null then {
+      if ~(to_64) | rpl == 3 then raise_GP0()
+    } else {
+      stack = read_descriptor(ss);
+      let ss_err = selector_error_code(ss);
+      if unsigned(ss[1..0]) != rpl | stack.seg_dpl != rpl |
+         stack.seg_s == 0b0 | stack.seg_type[3] == 0b1 |
+         stack.seg_type[1] == 0b0 then throw Fault(EXN_GP, ss_err);
+      if stack.seg_present == 0b0 then throw Fault(EXN_SS, ss_err)
+    };
+    if ~(ip_ok) then raise_GP0();
     // All faulting checks precede architectural segment/CPL changes.
     accessed_code = access_segment_descriptor(cs, code);
-    let accessed_stack = access_segment_descriptor(ss, stack);
+    if ~(ss_null) then stack = access_segment_descriptor(ss, stack);
     write_segreg(SS, ss);
-    SegCache[SS] = accessed_stack;
+    if ss_null then null_segment(SS) else SegCache[SS] = stack;
     v(RSP) = sp;
     cur_cpl = rpl;
     foreach (seg from 0 to 5) {
@@ -968,31 +983,27 @@ function exec_legacy_retf(os, maybe_imm) = {
         }
       }
     };
+    write_segreg(CS, cs);
+    SegCache[CS] = accessed_code;
+    if ia32e then set_mode(if to_64 then LongMode else CompatibilityMode);
     let new_sas = stack_addr_size();
     v(new_sas, RSP) = v(new_sas, RSP) + zero_extend(adjustment)
   } else {
-    if unsigned(ip) > unsigned(code.seg_limit) then raise_GP0();
+    if ~(ip_ok) then raise_GP0();
     accessed_code = access_segment_descriptor(cs, code);
-    v(sas, RSP) = v(sas, RSP) + zero_extend(adjustment)
+    v(sas, RSP) = v(sas, RSP) + zero_extend(adjustment);
+    write_segreg(CS, cs);
+    SegCache[CS] = accessed_code;
+    if ia32e then set_mode(if to_64 then LongMode else CompatibilityMode)
   };
-  write_segreg(CS, cs);
-  SegCache[CS] = accessed_code;
   next_rip = Some(ip)
 }
 
-// RETF — Far return (opcodes CA, CB).
-// In 64-bit mode, default operand size is 32; REX.W makes it 64.
-// Same-privilege: pop RIP, CS.
-// Outer-privilege (RPL > CPL): also pop RSP, SS, then set CPL = RPL.
-// SDM Vol.2 RET — IA-32e Mode Operation.
+// RETF — Far return (opcodes CA, CB).  In 64-bit mode the default operand
+// size is 32; REX.W makes it 64.  Real and virtual-8086 mode pop IP and CS
+// only (SDM Vol.2B RET, "Real-address mode or virtual-8086 mode").
 val exec_retf : (Prefixes, option(word)) -> unit
 function exec_retf(pfx, maybe_imm) = {
-  if cur_mode == ProtectedMode & EFER[10] == 0b0 then {
-    exec_legacy_retf(if opsize(pfx) == 32 then 32 else 16, maybe_imm);
-    return ()
-  };
-  // Operand size: in 64-bit mode, default is 32, REX.W → 64, 66h → 16.
-  // In non-64-bit mode, determined by CS.D and 66h prefix.
   let os : {16, 32, 64} = if cur_mode == LongMode then {
     if pfx.rex_w then 64
     else if pfx.has_opsize then 16
@@ -1000,56 +1011,18 @@ function exec_retf(pfx, maybe_imm) = {
   } else {
     opsize(pfx)
   };
-
-  // Pop return RIP and CS as a single operation.
+  if cur_mode != RealMode & cur_mode != Virtual8086Mode then {
+    exec_protected_retf(os, maybe_imm);
+    return ()
+  };
   let (new_rip, new_cs) = pop_far_pointer(os);
-
-  // In protected/long mode, null CS selector is invalid.
-  // In real mode, CS=0x0000 is a valid segment (linear address 0).
-  let protected_return = cur_mode != RealMode & cur_mode != Virtual8086Mode;
-  if cur_mode == Virtual8086Mode & unsigned(new_rip) > 65535 then raise_GP0();
-  if protected_return & new_cs == 0x0000 then {
-    throw Fault(EXN_GP, 0x00000000)
+  if unsigned(new_rip) > unsigned(SegCache[CS].seg_limit) then raise_GP0();
+  let sas = stack_addr_size();
+  match maybe_imm {
+    Some(imm) => v(sas, RSP) = v(sas, RSP) + zero_extend(imm),
+    None()    => (),
   };
-
-  let return_rpl : cpl_t = unsigned(new_cs[1..0]);
-
-  // RPL must not be less than current CPL (not applicable in real mode)
-  if protected_return & return_rpl < cur_cpl then {
-    throw Fault(EXN_GP, selector_error_code(new_cs))
-  };
-
-  // In real mode, far return simply pops IP and CS — no privilege checks,
-  // no SS/RSP pop (SDM Vol.2B RET, "Real-address mode or virtual-8086 mode").
-  // In protected/long mode, check RPL for inter-privilege return.
-  if protected_return & return_rpl > cur_cpl then {
-    // Outer-privilege return (SDM Vol.2B RET — IA-32e Mode):
-    // First release callee's parameters (RSP += imm16), then pop outer RSP/SS.
-    match maybe_imm {
-      Some(imm) => v(RSP) = v(64, RSP) + zero_extend(imm),
-      None()    => (),
-    };
-    let (new_rsp, new_ss) = pop_far_pointer(os);
-    v(RSP) = new_rsp;
-    load_segment_register(SS, new_ss);
-  } else {
-    // Same-privilege (or real mode): adjust RSP for imm16 if present
-    match maybe_imm {
-      Some(imm) => v(RSP) = v(64, RSP) + zero_extend(imm),
-      None()    => (),
-    }
-  };
-
-  // Load new CS (selector + descriptor cache) and set CPL
   load_segment_register(CS, new_cs);
-  // Update cur_mode: in IA-32e mode, CS.L determines 64-bit vs compatibility
-  if EFER[10] == 0b1 then {
-    set_mode(if SegCache[CS].seg_l == 0b1 then LongMode else CompatibilityMode)
-  };
-  // In real mode, CPL is always 0 (no privilege levels).
-  if protected_return then cur_cpl = return_rpl;
-
-  // Set RIP to return address
   next_rip = Some(new_rip)
 }
 

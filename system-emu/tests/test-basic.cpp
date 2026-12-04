@@ -2037,6 +2037,55 @@ TEST(iret_64bit_checks) {
   }
 }
 
+TEST(retf_64bit_checks) {
+  // SDM Vol.2B RET, IA-32e Mode: the return CS is checked like in
+  // protected mode and an outer return validates SS and nulls DS.
+  auto desc = [](x86::Model &m, int index, u32 type, int dpl, bool l, bool db) {
+    m.phys_mem.write32(0x9000 + index * 8, 0xFFFF);
+    m.phys_mem.write32(0x9000 + index * 8 + 4,
+                       (type << 8) | (1U << 12) | (dpl << 13) | (1U << 15) |
+                       (0xFU << 16) | (l ? 1U << 21 : 0) | (db ? 1U << 22 : 0) | (1U << 23));
+  };
+  struct Case { u16 cs; u16 ss; u32 cs_type; u32 vector; u32 err; };
+  const Case cases[] = {
+    {0x1B, 0x23, 0xB, 0, 0},
+    {0x1B, 0x23, 0x3, 13, 0x18},  // not a code segment
+    {0x1B, 0x10, 0xB, 13, 0x10},  // SS DPL 0 at CPL 3
+    {0x1B, 0x03, 0xB, 13, 0},     // null SS returning to CPL 3
+  };
+  for (const Case &c : cases) {
+    x86::Model model;
+    init_model(model);
+    desc(model, 2, 0x3, 0, false, true);
+    desc(model, 3, c.cs_type, 3, true, false);
+    desc(model, 4, 0x3, 3, false, true);
+    model.zGDTR_base = 0x9000;
+    model.zGDTR_limit = 0x27;
+    model.zSegReg.data[x86::SEG_DS] = 0x10;
+    const u64 frame[] = {0x7000, c.cs, 0x7800, c.ss};
+    for (unsigned i = 0; i < 4; i++) model.phys_mem.write64(0x8000 + i * 8, frame[i]);
+    model.zGPR.data[4] = 0x8000;
+    const u8 code[] = {0x48, 0xCB};  // RETFQ
+    model.phys_mem.write_bytes(0x6000, code, sizeof(code));
+    model.zRIP = 0x6000;
+    model.zstep(UNIT);
+    if (c.vector) {
+      ASSERT_EQ(model.zfault_pending, true);
+      ASSERT_EQ((u64)model.zfault_vector, (u64)c.vector);
+      ASSERT_EQ((u64)model.zfault_error_code, (u64)c.err);
+      ASSERT_EQ((u64)model.zcur_cpl, 0UL);
+    } else {
+      ASSERT_EQ(model.zfault_pending, false);
+      ASSERT_EQ((u64)model.zRIP, 0x7000UL);
+      ASSERT_EQ((u64)model.zGPR.data[4], 0x7800UL);
+      ASSERT_EQ((u64)model.zcur_cpl, 3UL);
+      ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_SS], 0x23UL);
+      ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_DS], 0UL);
+    }
+    model.model_fini();
+  }
+}
+
 TEST(protected_mode_far_jmp_ea) {
   // Far JMP (EA) in protected mode:
   // Set up GDT with a flat 32-bit code segment at selector 0x08.
@@ -3782,6 +3831,7 @@ int main() {
   run_test_ldt_cached_descriptor_lookup();
   run_test_lldt_descriptor_validation();
   run_test_iret_64bit_checks();
+  run_test_retf_64bit_checks();
   run_test_protected_mode_far_jmp_ea();
   run_test_protected_mode_far_jmp_ff5();
 
