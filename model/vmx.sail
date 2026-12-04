@@ -81,8 +81,7 @@ function read_vtpr() = mem_read_event(32, acc_implicit, vmcs.virtual_apic_page_a
 // allowed to be 1:
 //   pin-based: external-interrupt and NMI exiting (no virtual NMIs or
 //     preemption timer);
-//   primary: no NMI-window, monitor-trap-flag, MWAIT, RDPMC or MONITOR
-//     exiting;
+//   primary: no NMI-window, MWAIT, RDPMC or MONITOR exiting;
 //   secondary: EPT, RDTSCP, VPID, WBINVD exiting, unrestricted guest,
 //     INVPCID, VM functions;
 //   exit: no IA32_PERF_GLOBAL_CTRL load.  "Acknowledge interrupt on exit"
@@ -92,11 +91,11 @@ function read_vtpr() = mem_read_event(32, acc_implicit, vmcs.virtual_apic_page_a
 //     deactivation.
 let VMX_BASIC              : qword = 0x0098040000000001
 let VMX_PINBASED_CTLS      : qword = 0x0000001F00000016
-let VMX_PROCBASED_CTLS     : qword = 0xD7B9F3FE0401E172
+let VMX_PROCBASED_CTLS     : qword = 0xDFB9F3FE0401E172
 let VMX_EXIT_CTLS          : qword = 0x003FEFFF0003EDFF
 let VMX_ENTRY_CTLS         : qword = 0x0000D3FF000011FF
 let VMX_TRUE_PINBASED_CTLS : qword = 0x0000001F00000016
-let VMX_TRUE_PROCBASED_CTLS : qword = 0xD7B9F3FE04006172
+let VMX_TRUE_PROCBASED_CTLS : qword = 0xDFB9F3FE04006172
 let VMX_TRUE_EXIT_CTLS     : qword = 0x003FEFFF0003EDFB
 let VMX_TRUE_ENTRY_CTLS    : qword = 0x0000D3FF000011FB
 let VMX_PROCBASED_CTLS2    : qword = 0x000030EA00000000
@@ -146,7 +145,10 @@ function vmx_injection_ok() = {
     & (vec == 0x08 | vec == 0x0A | vec == 0x0B | vec == 0x0C | vec == 0x0D
        | vec == 0x0E | vec == 0x11);
   let len = unsigned(vmcs.entry_instr_length);
-  ~(typ == 0b001 | typ == 0b111)
+  // Type 7 (other event) with vector 0 is a pending MTF VM exit, valid with
+  // the "monitor trap flag" control (§27.2.1.3).
+  (typ != 0b111 | vec == 0x00 & vmcs.primary_proc_controls[27] == 0b1)
+  & typ != 0b001
   & (typ != 0b010 | vec == 0x02)
   & (typ != 0b011 | unsigned(vec) <= 31)
   & ((info[11] == 0b1) == wants_ec)
@@ -545,6 +547,7 @@ function vm_exit_msr_load() = {
 // Shared by VM exits and VM-entry failures, which skip the guest-state save.
 val vm_exit_load_host : (dword, qword) -> unit
 function vm_exit_load_host(reason, qual) = {
+  vmx_mtf_pending = false;
   vmcs.exit_reason = reason;
   vmcs.exit_qualification = qual;
 
@@ -889,8 +892,16 @@ function vm_entry(is_launch) = {
   if is_launch then vmcs.launch_state = 0x00000001;
 
   // --- VM-entry event injection (SDM §27.6) ---
-  // If entry_interruption_info[31] (valid) is set, inject the event.
-  if vmcs.entry_interruption_info[31] == 0b1 then {
+  // If entry_interruption_info[31] (valid) is set, inject the event.  With
+  // the "monitor trap flag" control, an MTF VM exit is then pending before
+  // the first guest instruction (SDM Vol.3C §26.5.2); type 7 injects
+  // just that pending MTF VM exit (§27.6.2).
+  vmx_mtf_pending = false;
+  if vmcs.entry_interruption_info[31] == 0b1 & vmcs.entry_interruption_info[10..8] == 0b111 then {
+    vmx_mtf_pending = true;
+    vmcs.entry_interruption_info = vmcs.entry_interruption_info & 0x7FFFFFFF
+  } else if vmcs.entry_interruption_info[31] == 0b1 then {
+    vmx_mtf_pending = vmcs.primary_proc_controls[27] == 0b1;
     let inj_vec : exception_vector = unsigned(vmcs.entry_interruption_info[7..0]);
     let inj_type : bits(3) = vmcs.entry_interruption_info[10..8];
     let has_ec : bool = vmcs.entry_interruption_info[11] == 0b1;

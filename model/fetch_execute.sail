@@ -179,6 +179,36 @@ function ptc_speculate() = {
   }
 }
 
+// A trap-like VM exit after an instruction (TPR below threshold, MTF): the
+// guest RIP is that of the next instruction, and the instruction's debug
+// traps are recorded in the guest's pending debug exceptions field (SDM
+// Vol.3C §28.3.4; Table 25-5: B3-B0 in bits 3:0, enabled breakpoint in
+// bit 12, BS in bit 14).
+val vmx_trap_exit : (dword, bool) -> unit
+function vmx_trap_exit(reason, tf_at_start) = {
+  let bs : qword = if ss_shadow != 2 & tf_at_start & ~(event_delivered) then 0x0000000000004000 else zeros();
+  let dbp : bits(4) = if ss_shadow != 2 then pending_dbp else 0x0;
+  let enabled_bp : qword = if dbp != 0x0 then 0x0000000000001000 else zeros();
+  vmcs.guest_pending_dbg_exc = bs | enabled_bp | zero_extend(dbp);
+  vmcs.exit_instr_length = 0x00000000;
+  ss_shadow = match ss_shadow { 2 => 1, _ => 0 };
+  sti_shadow = match sti_shadow { 2 => 1, _ => 0 };
+  complete_vm_exit(reason, zeros())
+}
+
+// The MTF VM exit after the delivery of an event (SDM Vol.3C §26.5.2),
+// unless the delivery caused a VM exit or a shutdown.  Delivery clears TF,
+// so there is no pending debug exception.
+val vmx_mtf_after_event : bool -> unit
+function vmx_mtf_after_event(armed) =
+  if (armed | vmx_mtf_pending) & in_vmx_non_root & ~(fault_pending)
+     & (system_state == SysRunning | system_state == SysHalted) then {
+    vmx_mtf_pending = false;
+    vmcs.guest_pending_dbg_exc = zeros();
+    vmcs.exit_instr_length = 0x00000000;
+    complete_vm_exit(VMEXIT_MONITOR_TRAP, zeros())
+  }
+
 // Decode and execute one instruction.
 // Sets fault_pending/fault_vector/fault_error_code on exception.
 val step : unit -> unit
@@ -207,6 +237,12 @@ function step() = {
     deliver_smi();
     return ()
   };
+
+  // The monitor trap flag (SDM Vol.3C §26.5.2): an MTF VM exit follows the
+  // next guest instruction, or the delivery of an event (or of a fault of
+  // the instruction).  It is sampled here, so the VM entry that sets it
+  // up is not followed by one.
+  let mtf_armed : bool = in_vmx_non_root & vmcs.primary_proc_controls[27] == 0b1;
 
   // Check for pending external interrupts before fetching.
   // Only deliver if IF=1 (interrupts enabled) and in system mode, and not
@@ -241,6 +277,7 @@ function step() = {
         return ()
       };
       deliver_external_int(vec);
+      vmx_mtf_after_event(mtf_armed);
       return ()
     }
   };
@@ -263,6 +300,7 @@ function step() = {
     let hits = insn_breakpoint_matches(lin, true);
     if hits != 0x0 then {
       raise_debug_exception(zero_extend(hits), insn_breakpoint_matches(lin, false));
+      vmx_mtf_after_event(mtf_armed);
       return ()
     }
   };
@@ -289,7 +327,10 @@ function step() = {
   let tf_at_start : bool = TF == 0b1;
 
   let step_res = step_execute(saved_rsp, saved_rflags);
-  if step_res == 2 then return ();
+  if step_res == 2 then {
+    vmx_mtf_after_event(mtf_armed);
+    return ()
+  };
   let faulted : bool = step_res == 1;
   locked_insn = false;
 
@@ -306,15 +347,28 @@ function step() = {
   // 25-5: B3-B0 in bits 3:0, enabled breakpoint in bit 12, BS in bit 14).
   if vmx_tpr_below_pending & ~(faulted) & system_state == SysRunning then {
     vmx_tpr_below_pending = false;
-    let bs : qword = if ss_shadow != 2 & tf_at_start & ~(event_delivered) then 0x0000000000004000 else zeros();
-    let dbp : bits(4) = if ss_shadow != 2 then pending_dbp else 0x0;
-    let enabled_bp : qword = if dbp != 0x0 then 0x0000000000001000 else zeros();
-    vmcs.guest_pending_dbg_exc = bs | enabled_bp | zero_extend(dbp);
-    vmcs.exit_instr_length = 0x00000000;
-    ss_shadow = match ss_shadow { 2 => 1, _ => 0 };
-    sti_shadow = match sti_shadow { 2 => 1, _ => 0 };
-    complete_vm_exit(VMEXIT_TPR_BELOW, zeros());
+    vmx_trap_exit(VMEXIT_TPR_BELOW, tf_at_start);
     return ()
+  };
+
+  // The MTF VM exit after the instruction, also trap-like and with
+  // priority over its debug traps (SDM Vol.3C §26.5.2); after HLT, from
+  // the HLT activity state.  After a VM entry that injected an event, the
+  // MTF VM exit is pending before the first guest instruction.
+  if ~(faulted) & in_vmx_non_root & (system_state == SysRunning | system_state == SysHalted) then {
+    if vmx_mtf_pending then {
+      vmx_mtf_pending = false;
+      vmcs.exit_instr_length = 0x00000000;
+      complete_vm_exit(VMEXIT_MONITOR_TRAP, zeros());
+      return ()
+    };
+    if mtf_armed then {
+      // RF after a non-final iteration of a REP string instruction, as for
+      // a debug trap below.
+      if rep_trap_rf then RF = undefined;
+      vmx_trap_exit(VMEXIT_MONITOR_TRAP, tf_at_start);
+      return ()
+    }
   };
 
   // Debug traps after the instruction, reported together in DR6:

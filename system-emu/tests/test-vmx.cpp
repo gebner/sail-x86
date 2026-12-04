@@ -1588,6 +1588,100 @@ TEST(ept_misconfig_exit) {
   model.model_fini();
 }
 
+// A guest with MTF (primary control 27) and a 64-bit #UD gate to
+// GUEST_HANDLER; the VMLAUNCH has run, in system mode.
+static void launch_mtf_guest(x86::Model &model, const u8 *code, size_t len,
+                             u32 inject = 0) {
+  init_vmx_model(model);
+  setup_guest_vmcs(model, code, len);
+  model.phys_mem.write64(GUEST_GDT + 0x08, 0x00AF9B000000FFFFUL);
+  model.phys_mem.write64(GUEST_IDT + 6 * 16,
+                         (GUEST_HANDLER & 0xFFFF) | 0x08UL << 16 | 0x8E00UL << 32 | (GUEST_HANDLER >> 16) << 48);
+  model.zvmcs.zguest_gdtr_base = GUEST_GDT;
+  model.zvmcs.zguest_gdtr_limit = 0x17;
+  model.zvmcs.zguest_idtr_base = GUEST_IDT;
+  model.zvmcs.zguest_idtr_limit = 0xFFF;
+  model.zvmcs.zprimary_proc_controls |= 1U << 27;
+  model.zvmcs.zentry_interruption_info = inject;
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+}
+
+// =========================================================================
+// Test: the monitor trap flag (SDM Vol.3C §26.5.2): an MTF VM exit after
+// one guest instruction, the delivery of its fault, one REP iteration, or
+// HLT; before the first instruction after an injection.
+// =========================================================================
+TEST(monitor_trap_flag) {
+  {  // One instruction; the VM entry itself is not followed by an MTF exit.
+    x86::Model model;
+    u8 code[] = { 0x90, 0x90 };  // NOP; NOP
+    launch_mtf_guest(model, code, sizeof(code));
+    ASSERT_TRUE(model.zin_vmx_non_root);
+    model.zstep(UNIT);
+    ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + 1);
+    model.model_fini();
+  }
+  {  // A fault: after its delivery.
+    x86::Model model;
+    u8 code[] = { 0x0F, 0x0B };  // UD2
+    launch_mtf_guest(model, code, sizeof(code));
+    model.zstep(UNIT);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_HANDLER);
+    ASSERT_EQ(model.zvmcs.zidt_vectoring_info, 0U);
+    model.model_fini();
+  }
+  {  // REP STOSB: after the first iteration.
+    x86::Model model;
+    u8 code[] = { 0xF3, 0xAA };
+    launch_mtf_guest(model, code, sizeof(code));
+    model.zGPR.data[1] = 3;
+    model.zGPR.data[7] = DATA_ADDR;
+    model.zstep(UNIT);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+    ASSERT_EQ(model.zGPR.data[1], 2UL);
+    model.model_fini();
+  }
+  {  // HLT: from the HLT activity state.
+    x86::Model model;
+    u8 code[] = { 0xF4 };
+    launch_mtf_guest(model, code, sizeof(code));
+    model.zstep(UNIT);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + 1);
+    ASSERT_EQ(model.zvmcs.zguest_activity_state, 1U);
+    model.model_fini();
+  }
+  {  // An injected #UD: before the first instruction of its handler.
+    x86::Model model;
+    u8 code[] = { 0x90 };
+    launch_mtf_guest(model, code, sizeof(code), 0x80000306);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_HANDLER);
+    model.model_fini();
+  }
+  {  // Injected type 7, a pending MTF VM exit: before the first instruction.
+    x86::Model model;
+    u8 code[] = { 0x90 };
+    launch_mtf_guest(model, code, sizeof(code), 0x80000700);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+    model.model_fini();
+  }
+}
+
 TEST(vmx_structures_bypass_ept) {
   // The I/O bitmaps and the VM-exit MSR-store area are at host-physical
   // addresses (SDM Vol.3C §25.6.4, §25.7.2): EPT, which here maps the
@@ -1788,6 +1882,7 @@ int main() {
   run_test_vm86_guest_segment_checks();
   run_test_ept_misconfig_exit();
   run_test_vmx_structures_bypass_ept();
+  run_test_monitor_trap_flag();
   run_test_pae_guest_pdptes_from_vmcs();
   run_test_entry_msr_load_efer_fails();
   run_test_vmread_vmwrite_32bit();

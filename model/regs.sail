@@ -661,6 +661,9 @@ register event_delivered : bool = false
 register next_event_type : option(bits(3)) = None()
 register next_event_injected : bool = false
 register vectoring_info : dword = 0x00000000
+// An MTF VM exit pending before the first guest instruction after a VM
+// entry that injected an event (SDM Vol.3C §26.5.2).
+register vmx_mtf_pending : bool = false
 register vectoring_err : dword = 0x00000000
 register vectoring_len : dword = 0x00000000
 register pf_prev_cr2 : qword = 0x0000000000000000

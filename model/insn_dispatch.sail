@@ -289,7 +289,10 @@ function exec_rep(rep, op, os, asz, pfx) = {
     // a repeat prefix, are exact" (APM Vol.2 §13.1.1.4 p.397).  So whether
     // the group goes on is undefined.
     let group_continues : bool = undefined;
-    if (pending_dbp != 0x0 & ~(group_continues) | TF == 0b1) & v(asz, RCX) != zeros() then {
+    // With the "monitor trap flag" control, an MTF VM exit follows the
+    // first iteration (SDM Vol.3C §26.5.2).
+    let mtf : bool = in_vmx_non_root & vmcs.primary_proc_controls[27] == 0b1;
+    if (pending_dbp != 0x0 & ~(group_continues) | TF == 0b1 | mtf) & v(asz, RCX) != zeros() then {
       next_rip = Some(insn_start);
       rep_trap_rf = true;
       return ()
