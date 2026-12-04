@@ -1732,9 +1732,11 @@ function dispatch_2byte_gpr(op, pfx) = {
     // APM defines the opcode as PREFETCH/PREFETCHW, where "only the memory
     // form of ModRM is valid.  The register form of ModRM causes an
     // invalid-opcode exception" (Vol.3 PREFETCH, p.293-294), a #UD of one
-    // manual only, which the model does not raise.
+    // manual only, which the model leaves to the processor.
     13 => {
       let modrm = fetch(1);
+      let register_ud : bool = undefined;
+      if modrm[7..6] == 0b11 & register_ud then raise_UD();
       let _ = modrm_rm(modrm, pfx)
     },
 

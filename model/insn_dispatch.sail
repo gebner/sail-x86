@@ -867,8 +867,8 @@ function exec_protected_iret(os) = {
   if pop_stack then {
     if ss_null then {
       if ~(to_64) | rpl == 3 then raise_GP0();
-      let null_rpl_ignored : bool = undefined;
-      if unsigned(ss[1..0]) != rpl & ~(null_rpl_ignored) then raise_GP0()
+      let null_rpl_gp : bool = undefined;
+      if unsigned(ss[1..0]) != rpl & null_rpl_gp then raise_GP0()
     } else {
       stack = read_descriptor(ss);
       let ss_err = selector_error_code(ss);

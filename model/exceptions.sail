@@ -129,9 +129,17 @@ function check_cr0_sse() = {
 // manual's XSAVE pages name it.  The APM's #UD for "any SSE instruction
 // (uses ZMM/YMM/XMM registers) ... when CR0.EM = 1" (Vol.2 §8.2.7), and
 // for AVX-512 under "CR0.EM = 1" (Vol.4 §3.2.1), is a fault of one manual
-// only, which the model does not raise.
+// only, which the model leaves to the processor (check_cr0_em_vex).
 val check_cr0_ts : unit -> unit
 function check_cr0_ts() = if CR0[3] == 0b1 then raise_NM()
+
+// The APM's #UD for VEX- and EVEX-encoded instructions when CR0.EM = 1:
+// raised or not as the processor chooses, before the #NM of check_cr0_ts.
+val check_cr0_em_vex : unit -> unit
+function check_cr0_em_vex() = {
+  let em_ud : bool = undefined;
+  if CR0[2] == 0b1 & em_ud then raise_UD()
+}
 
 // x87 instructions (Vol.3A Table 2-2), FXSAVE and FXRSTOR: #NM if EM = 1
 // or TS = 1.  FXSAVE and FXRSTOR: "#NM If CR0.TS[bit 3] = 1. If

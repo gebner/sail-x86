@@ -766,6 +766,7 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
   };
   if ~(gpr_or_amx) then {
     if ~(avx_enabled()) then raise_UD();
+    check_cr0_em_vex();
     check_cr0_ts()
   };
 

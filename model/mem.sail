@@ -617,7 +617,7 @@ function read_descriptor(selector) = {
 //       CPL < 3.  The SDM also faults when its RPL is not CPL ("#GP(0) If
 //       an attempt is made to load SS register with NULL segment selector
 //       when CPL < 3 and CPL ≠ RPL", MOV, 64-Bit Mode Exceptions), a fault
-//       of one manual only, which the model does not raise: the APM has no
+//       of one manual only, which the processor may raise: the APM has no
 //       RPL condition, "A #GP occurs if software attempts to ... load the
 //       SS register with a null selector in non 64-bit mode or at CPL 3"
 //       (Vol.2 §4.5.1, p.79; Vol.3 MOV p.242 and LSS p.217, "in
@@ -637,7 +637,8 @@ function load_data_segment_register(idx, selector) = {
     let null_selector : bool = selector[15..2] == zeros();
     if idx == SS then {
       if null_selector then {
-        if cur_mode == LongMode & cur_cpl < 3 then
+        let rpl_gp : bool = undefined;
+        if cur_mode == LongMode & cur_cpl < 3 & ~(rpl != cur_cpl & rpl_gp) then
           load_segment_register(idx, selector)
         else
           raise_GP0()
