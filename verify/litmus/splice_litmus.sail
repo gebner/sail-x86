@@ -36,6 +36,9 @@ function fetch(n) = {
 }
 
 function __tlb_flush() = ()
+// Translation is the identity: no cached paging-structure entries.
+function ptc_invalidate(_) = ()
+function ptc_speculate() = ()
 
 // A 64-bit processor in the mode, CPL and CR4 the test's inputs select;
 // the defaults (x86_litmus.toml) are user mode, as the user-mode emulator

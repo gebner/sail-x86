@@ -553,6 +553,7 @@ function vm_exit_load_host(reason, qual) = {
   let cr0_loaded : qword = 0x000000000005000E;
   CR0 = (CR0 & ~(cr0_loaded)) | (vmcs.host_cr0 & cr0_loaded);
   CR3 = vmcs.host_cr3;
+  ptc_vmx_transition();
   __tlb_flush();
   CR4 = vmcs.host_cr4 | VMX_CR4_FIXED0;
   DR7 = 0x0000000000000400;
@@ -692,6 +693,7 @@ function vm_entry(is_launch) = {
   // --- Load guest control registers and MSRs (SDM §27.3.2.1) ---
   CR0 = vmcs.guest_cr0;
   CR3 = vmcs.guest_cr3;
+  ptc_vmx_transition();
   __tlb_flush();
   CR4 = vmcs.guest_cr4;
   if vmcs.entry_controls[2] == 0b1 then {

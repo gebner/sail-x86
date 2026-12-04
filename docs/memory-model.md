@@ -48,6 +48,13 @@ in three places:
   - the accessed and dirty flags in paging-structure entries;
   - the accessed flag of segment descriptors;
   - the TSS busy flag set by `LTR`.
+- **TLBs and paging-structure caches.** Each processor's walks may use
+  cached entries (`ptc` in `model/paging.sail`) that another processor's
+  writes to the paging structures have made stale, until the processor
+  itself invalidates them (INVLPG, MOV to CR3, a page fault, ...); a
+  TLB shootdown therefore has to reach every processor. Caches fill
+  nondeterministically, also speculatively before any instruction. The
+  litmus splice translates with the identity and has no cached entries.
 
 ### Multiprocessor signals (`model/mp.sail`)
 
@@ -61,7 +68,7 @@ platform calls between instructions:
   - It resets the general-purpose, segment, control, debug and
     descriptor-table registers.
   - It keeps the x87, SSE, AVX and AVX-512 state, MXCSR, XCR0 and the
-    MSRs, and flushes the TLB.
+    MSRs, and flushes the emulator's software TLB.
   - The BSP (`IA32_APIC_BASE.BSP`) restarts at the reset vector. An AP
     enters `SysWaitForSIPI`, in which `step()` executes nothing.
   - It returns false when INIT is blocked (in SMM or VMX root operation),

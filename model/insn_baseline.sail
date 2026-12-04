@@ -1317,7 +1317,18 @@ function dispatch_2byte_gpr(op, pfx) = {
               if cur_cpl != 0 then raise_GP0();
               match dest {
                 RM_mem(m) => {
-                  vmx_exit_if_invlpg(seg_linear(m, 1));
+                  let addr = seg_linear(m, 1);
+                  vmx_exit_if_invlpg(addr);
+                  // The TLB entries for the page, global ones included,
+                  // and all paging-structure-cache entries of the current
+                  // PCID (SDM Vol.3A §4.10.4.1).
+                  let pcid = ptc_cur_pcid();
+                  ptc_invalidate({ ptc_sel_linear() with
+                                   sel_pcid = Some(pcid), sel_addr = Some(addr),
+                                   sel_leaf = Some(true) });
+                  ptc_invalidate({ ptc_sel_linear() with
+                                   sel_pcid = Some(pcid), sel_globals = false,
+                                   sel_leaf = Some(false) });
                   __tlb_flush()
                 },
                 RM_reg(_) => raise_UD(),
@@ -1479,6 +1490,8 @@ function dispatch_2byte_gpr(op, pfx) = {
           if cr_val[29] == 0b1 & cr_val[30] == 0b0 then raise_GP0();
           if cur_mode == LongMode & cr_val[31] == 0b0 then raise_GP0();
           vmx_cr_fixed_check(0, cr_val);
+          // Clearing PG invalidates all cached entries (SDM Vol.3A §4.10.4.1).
+          if CR0[31] == 0b1 & cr_val[31] == 0b0 then ptc_invalidate(ptc_sel_linear());
           CR0 = cr_val;
           __tlb_flush();
           // EFER.LMA = EFER.LME & CR0.PG (SDM Vol.3 §4.1.1)
@@ -1498,7 +1511,19 @@ function dispatch_2byte_gpr(op, pfx) = {
           }
         },
         2 => CR2 = cr_val,
-        3 => { CR3 = cr_val; __tlb_flush() },
+        3 => {
+          // With CR4.PCIDE, bit 63 = 1 keeps the cached entries of the new
+          // PCID and is not stored; otherwise the non-global entries of
+          // the PCID are invalidated (SDM Vol.3A §4.10.4.1).
+          if CR4[17] == 0b1 then {
+            CR3 = cr_val & 0x7FFFFFFFFFFFFFFF;
+            if cr_val[63] == 0b0 then ptc_invalidate_pcid(cr_val[11..0])
+          } else {
+            CR3 = cr_val;
+            ptc_invalidate_pcid(zeros())
+          };
+          __tlb_flush()
+        },
         4 => {
           // SDM Vol.2B MOV to CR: #GP(0) on setting a reserved bit in CR4.
           // Vol.3A §2.5 defines bits 14:0, 25:16, 27, 28 and 32; the rest
@@ -1511,6 +1536,13 @@ function dispatch_2byte_gpr(op, pfx) = {
           // SDM: #GP(0) if changing CR4.LA57 (bit 12) while paging is enabled
           if CR0[31] == 0b1 & cr_val[12] != CR4[12] then raise_GP0();
           vmx_cr_fixed_check(4, cr_val);
+          // Changing PGE, or clearing PCIDE, invalidates all cached entries;
+          // changing PAE, or setting SMEP, those of the current PCID (SDM
+          // Vol.3A §4.10.4.1).
+          if cr_val[7] != CR4[7] | (CR4[17] == 0b1 & cr_val[17] == 0b0) then
+            ptc_invalidate(ptc_sel_linear())
+          else if cr_val[5] != CR4[5] | (CR4[20] == 0b0 & cr_val[20] == 0b1) then
+            ptc_invalidate_pcid(ptc_cur_pcid());
           CR4 = cr_val;
           __tlb_flush()
         },

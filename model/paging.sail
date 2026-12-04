@@ -16,6 +16,207 @@ function a20_mask(addr) =
   else addr
 
 // =========================================================================
+// TLBs and paging-structure caches (SDM Vol.3A §4.10, Vol.3C §29.4)
+//
+// The processor may cache paging-structure entries and translations, use
+// a cached one instead of the entry in memory until it is invalidated,
+// and fill its caches at any time, also speculatively.  The model keeps
+// every entry that may still be cached in `ptc`: each walk may begin at
+// any usable cached entry, and each entry read from memory may be cached.
+// Both choices are nondeterministic (`undefined`; never in the C
+// emulator, whose own software TLB is flushed more than hardware's), and
+// ptc_speculate (fetch_execute.sail) fills the caches from walks at
+// arbitrary addresses.  Entries are removed only where the SDM requires
+// the processor to invalidate them, so the model allows every staleness
+// that hardware may show.
+//
+// Linear entries (linear and combined mappings) are tagged with the VPID,
+// the PCID and, when made with EPT active, the EP4TA; EPT entries
+// (guest-physical mappings) with the EP4TA.  An entry at level L holds the
+// paging-structure entry itself and the access rights combined over the
+// levels above it: a non-leaf entry continues the walk at level L - 1, a
+// leaf entry is a TLB entry.
+// =========================================================================
+
+enum PTCKind = { PTC_Paging32, PTC_PAE, PTC_Paging4, PTC_Paging5, PTC_EPT }
+
+struct ptc_entry = {
+  ptc_kind : PTCKind,
+  ptc_vpid : bits(16),
+  ptc_pcid : bits(12),
+  ptc_combined : bool,     // linear entry made with EPT active
+  ptc_ep4ta : qword,
+  ptc_level : range(0, 4),
+  ptc_mask : qword,        // the address bits the entry translates
+  ptc_addr : qword,        // address & ptc_mask
+  ptc_entry : qword,       // with the accessed (and dirty) flags it got
+  ptc_rights : qword,      // rights of the levels above (combine_rights)
+  ptc_leaf : bool,
+  ptc_global : bool,
+}
+
+register ptc : list(ptc_entry) = [||]
+// Set while ptc_speculate walks: its faults change no state.
+register ptc_speculating : bool = false
+// Testing aid: always cache and always use the cache.
+register ptc_always : bool = false
+
+val ptc_choose : unit -> bool
+function ptc_choose() = {
+  let b : bool = undefined;
+  b | ptc_always
+}
+
+val ptc_cur_vpid : unit -> bits(16)
+function ptc_cur_vpid() =
+  if in_vmx_non_root & vmcs.primary_proc_controls[31] == 0b1
+     & vmcs.secondary_proc_controls[5] == 0b1
+  then vmcs.vpid else zeros()
+
+val ptc_cur_pcid : unit -> bits(12)
+function ptc_cur_pcid() = if CR4[17] == 0b1 then CR3[11..0] else zeros()
+
+val ptc_cur_ep4ta : unit -> qword
+function ptc_cur_ep4ta() = vmcs.ept_pointer & 0x000FFFFFFFFFF000
+
+// Whether a walk of `kind` for `addr` may use entry e.  A write never uses
+// a leaf entry without the dirty flag: it walks to set the flag.  A leaf
+// is a translation of its own and remains usable in another linear paging
+// mode.
+val ptc_usable : (ptc_entry, PTCKind, qword, bool) -> bool
+function ptc_usable(e, kind, addr, write) = {
+  let context : bool =
+    if kind == PTC_EPT then
+      e.ptc_kind == PTC_EPT & e.ptc_ep4ta == ptc_cur_ep4ta()
+    else
+      e.ptc_kind != PTC_EPT & (e.ptc_kind == kind | e.ptc_leaf)
+      & e.ptc_vpid == ptc_cur_vpid()
+      & e.ptc_combined == ept_active
+      & (~(ept_active) | e.ptc_ep4ta == ptc_cur_ep4ta())
+      & (e.ptc_global | e.ptc_pcid == ptc_cur_pcid());
+  context & (addr & e.ptc_mask) == e.ptc_addr
+    & (~(write & e.ptc_leaf) | e.ptc_entry[6] == 0b1)
+}
+
+val ptc_find : (list(ptc_entry), PTCKind, qword, bool, bool) -> option(ptc_entry)
+function ptc_find(l, kind, addr, write, leaf) = match l {
+  [||] => None(),
+  e :: rest =>
+    if e.ptc_leaf == leaf & ptc_usable(e, kind, addr, write) & ptc_choose() then Some(e)
+    else ptc_find(rest, kind, addr, write, leaf),
+}
+
+// The cached entry, if any, at which a walk begins: any usable one.  (The
+// leaves come first only for ptc_always.)
+val ptc_start : (PTCKind, qword, bool) -> option(ptc_entry)
+function ptc_start(kind, addr, write) = match ptc_find(ptc, kind, addr, write, true) {
+  Some(e) => Some(e),
+  None() => ptc_find(ptc, kind, addr, write, false),
+}
+
+// Maybe cache an entry read by a walk.
+val ptc_fill : (PTCKind, range(0, 4), qword, qword, qword, qword, bool) -> unit
+function ptc_fill(kind, level, mask, addr, entry, rights, leaf) =
+  if ptc_choose() then {
+    let lin : bool = kind != PTC_EPT;
+    let e : ptc_entry = struct {
+      ptc_kind = kind,
+      ptc_vpid = if lin then ptc_cur_vpid() else zeros(),
+      ptc_pcid = if lin then ptc_cur_pcid() else zeros(),
+      ptc_combined = lin & ept_active,
+      ptc_ep4ta = if ept_active | ~(lin) then ptc_cur_ep4ta() else zeros(),
+      ptc_level = level,
+      ptc_mask = mask,
+      ptc_addr = addr,
+      ptc_entry = entry,
+      ptc_rights = rights,
+      ptc_leaf = leaf,
+      ptc_global = lin & leaf & entry[8] == 0b1 & CR4[7] == 0b1,
+    };
+    ptc = e :: ptc
+  }
+
+// A selection of cached entries to invalidate.  Global entries are
+// selected only with sel_globals, and then whatever their PCID.
+struct ptc_sel = {
+  sel_ept : bool,               // EPT entries, else linear ones
+  sel_vpid : option(bits(16)),
+  sel_not_vpid0 : bool,
+  sel_pcid : option(bits(12)),
+  sel_globals : bool,
+  sel_combined : option(bool),
+  sel_ep4ta : option(qword),
+  sel_addr : option(qword),     // entries used to translate the address
+  sel_leaf : option(bool),
+}
+
+val ptc_selected : (ptc_sel, ptc_entry) -> bool
+function ptc_selected(s, e) = {
+  let vpid_ok : bool = match s.sel_vpid { Some(v) => e.ptc_vpid == v, None() => true };
+  let pcid_ok : bool =
+    if e.ptc_global then s.sel_globals
+    else match s.sel_pcid { Some(p) => e.ptc_pcid == p, None() => true };
+  let combined_ok : bool = match s.sel_combined { Some(c) => e.ptc_combined == c, None() => true };
+  let ep4ta_ok : bool = match s.sel_ep4ta { Some(x) => e.ptc_ep4ta == x, None() => true };
+  let addr_ok : bool = match s.sel_addr { Some(a) => (a & e.ptc_mask) == e.ptc_addr, None() => true };
+  let leaf_ok : bool = match s.sel_leaf { Some(b) => e.ptc_leaf == b, None() => true };
+  (e.ptc_kind == PTC_EPT) == s.sel_ept & vpid_ok
+    & (~(s.sel_not_vpid0) | e.ptc_vpid != zeros())
+    & pcid_ok & combined_ok & ep4ta_ok & addr_ok & leaf_ok
+}
+
+val ptc_remove : (ptc_sel, list(ptc_entry)) -> list(ptc_entry)
+function ptc_remove(s, l) = match l {
+  [||] => [||],
+  e :: rest =>
+    if ptc_selected(s, e) then ptc_remove(s, rest) else e :: ptc_remove(s, rest),
+}
+
+val ptc_invalidate : ptc_sel -> unit
+function ptc_invalidate(s) = ptc = ptc_remove(s, ptc)
+
+// All linear and combined entries.
+val ptc_sel_all : unit -> ptc_sel
+function ptc_sel_all() = struct {
+  sel_ept = false,
+  sel_vpid = None(),
+  sel_not_vpid0 = false,
+  sel_pcid = None(),
+  sel_globals = true,
+  sel_combined = None(),
+  sel_ep4ta = None(),
+  sel_addr = None(),
+  sel_leaf = None(),
+}
+
+// All EPT entries.
+val ptc_sel_ept : unit -> ptc_sel
+function ptc_sel_ept() = { ptc_sel_all() with sel_ept = true }
+
+// The linear entries of the current context: the current VPID and, with
+// EPT active, the combined ones of the current EP4TA (all PCIDs, global
+// entries included).
+val ptc_sel_linear : unit -> ptc_sel
+function ptc_sel_linear() = {
+  let ep4ta : option(qword) = if ept_active then Some(ptc_cur_ep4ta()) else None();
+  { ptc_sel_all() with
+    sel_vpid = Some(ptc_cur_vpid()),
+    sel_combined = Some(ept_active),
+    sel_ep4ta = ep4ta }
+}
+
+// MOV to CR3: the non-global entries of a PCID.
+val ptc_invalidate_pcid : bits(12) -> unit
+function ptc_invalidate_pcid(pcid) =
+  ptc_invalidate({ ptc_sel_linear() with sel_pcid = Some(pcid), sel_globals = false })
+
+// VMX transitions without VPIDs invalidate VPID 0 (SDM Vol.3C §29.4.3.3).
+val ptc_vmx_transition : unit -> unit
+function ptc_vmx_transition() =
+  if ~(vmcs.primary_proc_controls[31] == 0b1 & vmcs.secondary_proc_controls[5] == 0b1)
+  then ptc_invalidate({ ptc_sel_all() with sel_vpid = Some(0x0000) })
+
+// =========================================================================
 // EPT (Extended Page Tables) Translation — SDM Vol.3C §29.3
 //
 // When in VMX non-root with EPT enabled (secondary proc controls bit 1),
@@ -33,95 +234,85 @@ function a20_mask(addr) =
 val ept_enabled : unit -> bool
 function ept_enabled() = ept_active
 
-// Build EPT violation exit qualification
-val ept_violation_qual : (PTAccess, bool) -> qword
-function ept_violation_qual(access, present) = {
+// Build EPT violation exit qualification.  Bits 5:3 are the AND of the
+// read, write and execute permissions of the EPT entries used.
+val ept_violation_qual : (PTAccess, bits(3)) -> qword
+function ept_violation_qual(access, rwx) = {
   var qual : qword = zeros();
   // Descriptor reads and writes retain their access direction at EPT.
   if access == PT_Read | access == PT_Implicit then qual[0] = 0b1;
   if (access == PT_Write | access == PT_ImplicitWrite) then qual[1] = 0b1;
   if access == PT_Execute then qual[2] = 0b1;
-  if present then {
-    qual[3] = 0b1;
-    qual[4] = 0b1;
-    qual[5] = 0b1
-  };
+  qual[5..3] = rwx;
   qual
 }
 
-// Walk the EPT page table hierarchy.  Reads the entries with
-// mem_read_event directly (not phys_read), as phys_read calls ept_translate.
+// EPT violation: invalidates the cached EPT entries used to translate the
+// guest-physical address (SDM Vol.3C §29.4.3.1).
+val ept_violation : forall ('a : Type). (qword, qword) -> 'a
+function ept_violation(gpa, qual) = {
+  if ~(ptc_speculating) then
+    ptc_invalidate({ ptc_sel_ept() with
+                     sel_ep4ta = Some(ptc_cur_ep4ta()), sel_addr = Some(gpa) });
+  vmcs.guest_physical_address = gpa;
+  vmcs.exit_instr_length = 0x00000000;
+  throw VMExit(VMEXIT_EPT_VIOLATION, qual);
+  exit()
+}
+
+// Walk the EPT page table hierarchy from `level` (3 = PML4).  Reads the
+// entries with mem_read_event directly (not phys_read), as phys_read calls
+// ept_translate.  `rwx` holds the permissions of the levels above; a walk
+// that begins at a cached entry passes it as `cached`.
 // On violation, throws VMExit(VMEXIT_EPT_VIOLATION, qualification).
-val ept_walk : (qword, PTAccess, qword, range(0, 3)) -> qword
-function ept_walk(gpa, access, table_base, level) = {
-  let index : qword = match level {
-    3 => zero_extend((gpa[47..39]) : bits(9)),  // PML4
-    2 => zero_extend((gpa[38..30]) : bits(9)),  // PDPT
-    1 => zero_extend((gpa[29..21]) : bits(9)),  // PD
-    0 => zero_extend((gpa[20..12]) : bits(9)),  // PT
+val ept_walk : (qword, PTAccess, qword, range(0, 4), bits(3), option(ptc_entry)) -> qword
+function ept_walk(gpa, access, table_base, level, rwx, cached) = {
+  let shift : range(12, 48) = 12 + 9 * level;
+  let fresh : bool = match cached { Some(_) => false, None() => true };
+  let epte : qword = match cached {
+    Some(e) => e.ptc_entry,
+    None() => mem_read_event(64, acc_ttw,
+                table_base + (((gpa >> shift) & 0x00000000000001FF) << 3)),
   };
-  let epte_addr : qword = table_base + (index << 3);
-  let epte : qword = mem_read_event(64, acc_ttw, epte_addr);
+  let rights : bits(3) = rwx & epte[2..0];
 
-  // Check R/W/X permissions (bits 2:0). If all zero, entry not present.
-  let r = epte[0];
-  let w = epte[1];
-  let x = epte[2];
-  if (r | w | x) == 0b0 then {
-    // EPT violation: not present
-    let qual : qword = ept_violation_qual(access, false);
-    vmcs.guest_physical_address = gpa;
-    vmcs.exit_instr_length = 0x00000000;
-    throw VMExit(VMEXIT_EPT_VIOLATION, qual)
-  };
+  // R/W/X (bits 2:0) all zero: entry not present
+  if epte[2..0] == 0b000 then ept_violation(gpa, ept_violation_qual(access, rights));
 
-  // Check for large page (PS bit = bit 7)
-  let is_leaf : bool = if level == 0 then true
-    else if (level == 1 | level == 2) & epte[7] == 0b1 then true
-    else false;
+  // Leaf: level 0, or a large page (PS = bit 7) at level 1 or 2
+  let is_leaf : bool = level == 0 | ((level == 1 | level == 2) & epte[7] == 0b1);
+  let mask : qword = ones() << shift;
+  if fresh then ptc_fill(PTC_EPT, level, mask, gpa & mask, epte, zero_extend(rwx), is_leaf);
 
   if is_leaf then {
-    // Permission check.  Implicit (descriptor-table) accesses are reads
-    // at the EPT level — R must be set on the leaf EPTE.
+    // Implicit (descriptor-table) accesses are reads at the EPT level.
     let denied : bool = match access {
-      PT_Read     => r == 0b0,
-      PT_Write    => w == 0b0,
-      PT_Execute  => x == 0b0,
-      PT_Implicit => r == 0b0,
-      PT_ImplicitWrite => w == 0b0,
+      PT_Read     => rights[0] == 0b0,
+      PT_Write    => rights[1] == 0b0,
+      PT_Execute  => rights[2] == 0b0,
+      PT_Implicit => rights[0] == 0b0,
+      PT_ImplicitWrite => rights[1] == 0b0,
     };
-    if denied then {
-      let qual : qword = ept_violation_qual(access, true);
-      vmcs.guest_physical_address = gpa;
-      vmcs.exit_instr_length = 0x00000000;
-      throw VMExit(VMEXIT_EPT_VIOLATION, qual)
-    };
-
-    // Compute host physical address
-    let ppn : qword = epte & 0x000FFFFFFFFFF000;
-    match level {
-      0 => ppn | (gpa & 0x0000000000000FFF),            // 4KB
-      1 => (ppn & 0x000FFFFFFFE00000) | (gpa & 0x00000000001FFFFF), // 2MB
-      _ => (ppn & 0x000FFFFFC0000000) | (gpa & 0x000000003FFFFFFF), // 1GB
-    }
+    if denied then ept_violation(gpa, ept_violation_qual(access, rights));
+    (epte & 0x000FFFFFFFFFF000 & mask) | (gpa & ~(mask))
   } else if level > 0 then {
-    let next_base : qword = epte & 0x000FFFFFFFFFF000;
-    ept_walk(gpa, access, next_base, level - 1)
+    ept_walk(gpa, access, epte & 0x000FFFFFFFFFF000, level - 1, rights, None())
   } else {
-    // Unreachable: level==0 is always a leaf
-    vmcs.guest_physical_address = gpa;
-    throw VMExit(VMEXIT_EPT_VIOLATION, ept_violation_qual(access, false))
+    // Unreachable: level 0 is always a leaf
+    ept_violation(gpa, ept_violation_qual(access, rights))
   }
 }
-termination_measure ept_walk(_, _, _, level) = level
+termination_measure ept_walk(_, _, _, level, _, _) = level
 
 // EPT-translate a guest physical address to host physical address.
 // Only active when EPT is enabled; otherwise returns gpa unchanged.
 val ept_translate : (qword, PTAccess) -> qword
 function ept_translate(gpa, access) = {
   if ept_enabled() then {
-    let ept_root : qword = vmcs.ept_pointer & 0x000FFFFFFFFFF000;
-    ept_walk(gpa, access, ept_root, 3)
+    match ptc_start(PTC_EPT, gpa, false) {
+      Some(e) => ept_walk(gpa, access, zeros(), e.ptc_level, e.ptc_rights[2..0], Some(e)),
+      None() => ept_walk(gpa, access, ptc_cur_ep4ta(), 3, 0b111, None()),
+    }
   } else {
     gpa
   }
@@ -239,230 +430,119 @@ function combine_rights(rights, pte) =
 // Rights before the first level: everything allowed.
 let all_rights : qword = 0x0000000000000006
 
-// Update Accessed and Dirty bits in the PTE if needed.
-val update_accessed_dirty : (qword, qword, PTAccess) -> unit
-function update_accessed_dirty(pte_addr, pte, access) = {
-  let set = ad_bits_to_set(pte, access);
-  if set != zeros() then phys_set_bits_locked(acc_ttw, pte_addr, set)
-}
-
 // Raise #PF for a linear address: CR2 receives the address (the previous
 // value is kept for a VM exit, which leaves CR2 unchanged).
 val page_fault : forall ('a : Type). (qword, dword) -> 'a
 function page_fault(linear, err) = {
+  // The fault invalidates the cached entries of the current PCID used to
+  // translate the address (SDM Vol.3A §4.10.4.1), so that a retry does not
+  // fault again on a stale entry.
+  if ~(ptc_speculating) then
+    ptc_invalidate({ ptc_sel_linear() with
+                     sel_pcid = Some(ptc_cur_pcid()), sel_globals = false,
+                     sel_addr = Some(linear) });
   pf_prev_cr2 = CR2;
   CR2 = linear;
   throw Fault(EXN_PF, err);
   exit()
 }
 
-// Page table walk.
-// Walks PML5 → PML4 → PDPT → PD → PT to translate a 64-bit linear address.
-// On success, returns the physical address.
-// On failure, throws Fault(EXN_PF, error_code).
+// =========================================================================
+// Linear-address translation (SDM Vol.3A §4.3-§4.5)
 //
-// The `level` parameter counts down:
-//   4=PML5 (5-level only), 3=PML4, 2=PDPT, 1=PD, 0=PT.
-// `rights` holds the access rights combined over the higher levels.
-val pt_walk : (qword, PTAccess, qword, range(0, 4), qword) -> qword
-function pt_walk(linear, access, table_base, level, rights) = {
-  // 1. Compute index: 9 bits per level
-  //    PML5: bits[56:48], PML4: bits[47:39], PDPT: bits[38:30],
-  //    PD: bits[29:21], PT: bits[20:12]
-  let index : qword = match level {
-    4 => zero_extend((linear[56..48]) : bits(9)),  // PML5 index
-    3 => zero_extend((linear[47..39]) : bits(9)),  // PML4 index
-    2 => zero_extend((linear[38..30]) : bits(9)),  // PDPT index
-    1 => zero_extend((linear[29..21]) : bits(9)),  // PD index
-    0 => zero_extend((linear[20..12]) : bits(9)),  // PT index
+// One walker for the four paging modes, `kind`:
+//   PTC_Paging32: 32-bit paging, CR3 → PD (1024 × 4-byte entries,
+//                 linear[31:22]) → PT (linear[21:12]); 4 MB pages with
+//                 CR4.PSE and PDE.PS.
+//   PTC_PAE:      PAE paging, CR3 → PDPT (4 × 8-byte entries,
+//                 linear[31:30]) → PD → PT; 2 MB pages with PDE.PS.  The
+//                 PDPTEs carry no access rights and no accessed flag.
+//   PTC_Paging4:  PML4 → PDPT → PD → PT, 9 bits per level from linear[47:39];
+//   PTC_Paging5:  with PML5 (linear[56:48]) first; 1 GB and 2 MB pages
+//                 with PS in a PDPTE or PDE.
+// Levels count down to 0 (the PT).  `rights` holds the access rights
+// combined over the levels above; a walk that begins at a cached entry
+// passes it as `cached` and reads nothing at its level.  Returns the
+// physical address or throws Fault(EXN_PF, error_code).
+// =========================================================================
+
+val lin_walk : (PTCKind, qword, PTAccess, qword, range(0, 4), qword, option(ptc_entry)) -> qword
+function lin_walk(kind, linear, access, table_base, level, rights, cached) = {
+  let narrow : bool = kind == PTC_Paging32;
+  let shift : range(12, 48) = if narrow & level == 1 then 22 else 12 + 9 * level;
+  let fresh : bool = match cached { Some(_) => false, None() => true };
+  let pte_addr : qword =
+    if narrow then table_base + (((linear >> shift) & 0x00000000000003FF) << 2)
+    else if kind == PTC_PAE & level == 2 then table_base + (((linear >> shift) & 0x0000000000000003) << 3)
+    else table_base + (((linear >> shift) & 0x00000000000001FF) << 3);
+  let pte : qword = match cached {
+    Some(e) => e.ptc_entry,
+    None() =>
+      if narrow then { let d : dword = phys_read_acc(acc_ttw, pte_addr); zero_extend(d) }
+      else phys_read_acc(acc_ttw, pte_addr),
   };
-  let pte_addr : qword = table_base + (index << 3);
 
-  // 2. Read PTE from physical memory (bypasses translation)
-  let pte : qword = phys_read_acc(acc_ttw, pte_addr);
+  if pte[0] == 0b0 then page_fault(linear, mk_pf_error(access, false, false));
 
-  // 3. Check Present bit
-  if pte[0] == 0b0 then {
-    page_fault(linear, mk_pf_error(access, false, false))
+  // PS (bit 7) is reserved in a PML5E and a PML4E
+  if (kind == PTC_Paging4 | kind == PTC_Paging5) & level >= 3 & pte[7] == 0b1 then
+    page_fault(linear, mk_pf_error(access, true, true));
+
+  let is_leaf : bool = match cached {
+    Some(e) => e.ptc_leaf,
+    None() => level == 0 | (pte[7] == 0b1 & (match kind {
+      PTC_Paging32 => level == 1 & CR4[4] == 0b1,
+      PTC_PAE => level == 1,
+      _ => level <= 2,
+    })),
   };
-
-  // 4. Check reserved bits
-  //    PML5E and PML4E: PS (bit 7) must be 0 (reserved)
-  //    PDPTE/PDE: PS=1 allowed for huge pages
-  if (level == 4 | level == 3) & pte[7] == 0b1 then {
-    page_fault(linear, mk_pf_error(access, true, true))
+  // A cached leaf may come from another paging mode: use its own geometry.
+  let mask : qword = match cached { Some(e) => e.ptc_mask, None() => ones() << shift };
+  let frame : qword = match cached {
+    Some(e) => if e.ptc_kind == PTC_Paging32 then 0x00000000FFFFF000 else 0x000FFFFFFFFFF000,
+    None() => if narrow then 0x00000000FFFFF000 else 0x000FFFFFFFFFF000,
   };
-
-  // 5. Check if this is a leaf entry
-  let is_leaf : bool = if level == 0 then true
-    else if 1 <= level & level <= 2 & pte[7] == 0b1 then true  // PS=1
-    else false;
 
   if is_leaf then {
-    // 6. Permission check, on the rights of all levels
-    if ~(check_pte_permissions(combine_rights(rights, pte), access)) then {
-      page_fault(linear, mk_pf_error(access, true, false))
+    if ~(check_pte_permissions(combine_rights(rights, pte), access)) then
+      page_fault(linear, mk_pf_error(access, true, false));
+    // A cached leaf has the accessed flag, and for a write the dirty flag.
+    let set : qword = if fresh then ad_bits_to_set(pte, access) else zeros();
+    if set != zeros() then {
+      if narrow then phys_set_bits_locked(acc_ttw, pte_addr, set[31..0])
+      else phys_set_bits_locked(acc_ttw, pte_addr, set)
     };
-
-    // 7. Update A/D bits
-    update_accessed_dirty(pte_addr, pte, access);
-
-    // 8. Compute physical address
-    let ppn : qword = pte & 0x000FFFFFFFFFF000;  // bits[51:12]
-    match level {
-      // 4KB page: PPN[51:12] | offset[11:0]
-      0 => ppn | (linear & 0x0000000000000FFF),
-      // 2MB page: PPN[51:21] | offset[20:0]
-      1 => (ppn & 0x000FFFFFFFE00000) | (linear & 0x00000000001FFFFF),
-      // 1GB page: PPN[51:30] | offset[29:0]
-      _ => (ppn & 0x000FFFFFC0000000) | (linear & 0x000000003FFFFFFF),
-    }
+    if fresh then ptc_fill(kind, level, mask, linear & mask, pte | set, rights, true);
+    (pte & frame & mask) | (linear & ~(mask))
   } else if level > 0 then {
-    // 9. Non-leaf: recurse to next level
-    let next_base : qword = pte & 0x000FFFFFFFFFF000;
-    // Update Accessed bit on non-leaf entries too
-    if pte[5] == 0b0 then phys_set_bits_locked(acc_ttw, pte_addr, 0x0000000000000020);
-    pt_walk(linear, access, next_base, level - 1, combine_rights(rights, pte))
+    let pdpte : bool = kind == PTC_PAE & level == 2;
+    let set : qword = if fresh & ~(pdpte) & pte[5] == 0b0 then 0x0000000000000020 else zeros();
+    if set != zeros() then {
+      if narrow then phys_set_bits_locked(acc_ttw, pte_addr, set[31..0])
+      else phys_set_bits_locked(acc_ttw, pte_addr, set)
+    };
+    if fresh then ptc_fill(kind, level, mask, linear & mask, pte | set, rights, false);
+    let next_rights : qword = if pdpte then rights else combine_rights(rights, pte);
+    lin_walk(kind, linear, access, pte & frame, level - 1, next_rights, None())
   } else {
-    // level 0 non-leaf = impossible (always leaf)
+    // Unreachable: level 0 is always a leaf
     page_fault(linear, mk_pf_error(access, true, true))
   }
 }
-termination_measure pt_walk(_, _, _, level, _) = level
+termination_measure lin_walk(_, _, _, _, level, _, _) = level
 
-// =========================================================================
-// 32-bit non-PAE paging (SDM Vol.3A §4.3)
-//
-// 2-level walk: CR3 → Page Directory (1024 × 4-byte PDEs) → Page Table
-// Linear address split: [31:22]=PDE index, [21:12]=PTE index, [11:0]=offset
-// CR4.PSE=1 enables 4MB pages when PDE.PS=1.
-// =========================================================================
-
-val pt_walk_32 : (qword, PTAccess) -> qword
-function pt_walk_32(linear, access) = {
-  let pd_base : qword = CR3 & 0x00000000FFFFF000;
-
-  // 1. PDE lookup: index = linear[31:22]
-  let pde_index : qword = zero_extend((linear[31..22]) : bits(10));
-  let pde_addr : qword = pd_base + (pde_index << 2);
-  let pde : dword = phys_read_acc(acc_ttw, pde_addr);
-
-  // Check present
-  if pde[0] == 0b0 then {
-    page_fault(linear, mk_pf_error(access, false, false))
-  };
-
-  // Check permissions (R/W, U/S).  Implicit (descriptor-table) accesses
-  // run at supervisor and bypass the U/S check regardless of CPL.
-  if (access == PT_Write | access == PT_ImplicitWrite) & pde[1] == 0b0 then {
-    if (cur_cpl == 3 & (access != PT_Implicit & access != PT_ImplicitWrite)) | CR0[16] == 0b1 then {
-      page_fault(linear, mk_pf_error(access, true, false))
-    }
-  };
-  if cur_cpl == 3 & (access != PT_Implicit & access != PT_ImplicitWrite) & pde[2] == 0b0 then {
-    page_fault(linear, mk_pf_error(access, true, false))
-  };
-
-  // 4MB page (CR4.PSE=1 and PDE.PS=1)
-  if CR4[4] == 0b1 & pde[7] == 0b1 then {
-    // Update A/D bits
-    let set = ad_bits_to_set(pde, access);
-    if set != zeros() then phys_set_bits_locked(acc_ttw, pde_addr, set);
-    // Physical address: PDE[31:22] @ linear[21:0]
-    let ppn : dword = pde & 0xFFC00000;
-    zero_extend(ppn | zero_extend(linear[21..0]))
-  } else {
-    // 2. PTE lookup: index = linear[21:12]
-    let pt_base : qword = zero_extend(pde & 0xFFFFF000);
-    let pte_index : qword = zero_extend((linear[21..12]) : bits(10));
-    let pte_addr : qword = pt_base + (pte_index << 2);
-    let pte : dword = phys_read_acc(acc_ttw, pte_addr);
-
-    // Check present
-    if pte[0] == 0b0 then {
-      page_fault(linear, mk_pf_error(access, false, false))
-    };
-
-    // Check permissions.  Implicit (descriptor-table) accesses bypass U/S.
-    if (access == PT_Write | access == PT_ImplicitWrite) & pte[1] == 0b0 then {
-      if (cur_cpl == 3 & (access != PT_Implicit & access != PT_ImplicitWrite)) | CR0[16] == 0b1 then {
-        page_fault(linear, mk_pf_error(access, true, false))
-      }
-    };
-    if cur_cpl == 3 & (access != PT_Implicit & access != PT_ImplicitWrite) & pte[2] == 0b0 then {
-      page_fault(linear, mk_pf_error(access, true, false))
-    };
-
-    // Update A/D bits on PDE and PTE
-    if pde[5] == 0b0 then phys_set_bits_locked(acc_ttw, pde_addr, 0x00000020);
-    let set = ad_bits_to_set(pte, access);
-    if set != zeros() then phys_set_bits_locked(acc_ttw, pte_addr, set);
-
-    // Physical address: PTE[31:12] @ linear[11:0]
-    zero_extend((pte & 0xFFFFF000) | zero_extend(linear[11..0]))
-  }
-}
-
-// =========================================================================
-// PAE paging (SDM Vol.3A §4.4)
-//
-// 3-level walk: CR3 → PDPT (4 × 64-bit entries) → PD → PT
-// Linear address split: [31:30]=PDPTE, [29:21]=PDE, [20:12]=PTE, [11:0]=offset
-// PDE/PTE are 64-bit. Supports 2MB pages when PDE.PS=1.
-// =========================================================================
-
-val pt_walk_pae : (qword, PTAccess) -> qword
-function pt_walk_pae(linear, access) = {
-  // 1. PDPTE lookup: index = linear[31:30] (2 bits, 4 entries)
-  let pdpt_base : qword = CR3 & 0x00000000FFFFFFE0;
-  let pdpte_index : qword = zero_extend((linear[31..30]) : bits(2));
-  let pdpte_addr : qword = pdpt_base + (pdpte_index << 3);
-  let pdpte : qword = phys_read_acc(acc_ttw, pdpte_addr);
-
-  if pdpte[0] == 0b0 then {
-    page_fault(linear, mk_pf_error(access, false, false))
-  };
-
-  // 2. PDE lookup: index = linear[29:21]
-  let pd_base : qword = pdpte & 0x000FFFFFFFFFF000;
-  let pde_index : qword = zero_extend((linear[29..21]) : bits(9));
-  let pde_addr : qword = pd_base + (pde_index << 3);
-  let pde : qword = phys_read_acc(acc_ttw, pde_addr);
-
-  if pde[0] == 0b0 then {
-    page_fault(linear, mk_pf_error(access, false, false))
-  };
-
-  // 2MB page (PDE.PS=1)
-  if pde[7] == 0b1 then {
-    if ~(check_pte_permissions(pde, access)) then {
-      page_fault(linear, mk_pf_error(access, true, false))
-    };
-    update_accessed_dirty(pde_addr, pde, access);
-    let ppn : qword = pde & 0x000FFFFFFFE00000;
-    ppn | zero_extend(linear[20..0])
-  } else {
-    // 3. PTE lookup: index = linear[20:12]
-    let pt_base : qword = pde & 0x000FFFFFFFFFF000;
-    let pte_index : qword = zero_extend((linear[20..12]) : bits(9));
-    let pte_addr : qword = pt_base + (pte_index << 3);
-    let pte : qword = phys_read_acc(acc_ttw, pte_addr);
-
-    if pte[0] == 0b0 then {
-      page_fault(linear, mk_pf_error(access, false, false))
-    };
-
-    // The PDE's rights restrict the page as well (SDM Vol.3A §4.6.1).
-    if ~(check_pte_permissions(combine_rights(combine_rights(all_rights, pde), pte), access)) then {
-      page_fault(linear, mk_pf_error(access, true, false))
-    };
-
-    // Update A/D on PDE and PTE
-    if pde[5] == 0b0 then phys_set_bits_locked(acc_ttw, pde_addr, 0x0000000000000020);
-    update_accessed_dirty(pte_addr, pte, access);
-
-    let ppn : qword = pte & 0x000FFFFFFFFFF000;
-    ppn | zero_extend(linear[11..0])
+// Translate with the paging mode `kind`, from a cached entry or from CR3.
+val lin_translate : (PTCKind, qword, PTAccess) -> qword
+function lin_translate(kind, linear, access) = {
+  let write : bool = access == PT_Write | access == PT_ImplicitWrite;
+  match ptc_start(kind, linear, write) {
+    Some(e) => lin_walk(kind, linear, access, zeros(), e.ptc_level, e.ptc_rights, Some(e)),
+    None() => match kind {
+      PTC_Paging5 => lin_walk(kind, linear, access, CR3 & 0x000FFFFFFFFFF000, 4, all_rights, None()),
+      PTC_PAE => lin_walk(kind, linear, access, CR3 & 0x00000000FFFFFFE0, 2, all_rights, None()),
+      PTC_Paging32 => lin_walk(kind, linear, access, CR3 & 0x00000000FFFFF000, 1, all_rights, None()),
+      _ => lin_walk(kind, linear, access, CR3 & 0x000FFFFFFFFFF000, 3, all_rights, None()),
+    },
   }
 }
 
@@ -482,30 +562,27 @@ function tlb_key(access) = {
 
 // Top-level address translation.
 // Dispatches to the appropriate paging mode based on CR0.PG, EFER.LMA,
-// and CR4.PAE (SDM Vol.3A §4.1.1).
+// CR4.LA57 and CR4.PAE (SDM Vol.3A §4.1.1).  In IA-32e mode the C
+// emulator's software TLB (__tlb_lookup) caches translations in front of
+// the model's caches.
 val translate_addr : (qword, PTAccess) -> qword
 function translate_addr(linear, access) = {
   if CR0[31] == 0b0 then {
     linear  // Paging disabled: linear = physical
   } else if EFER[10] == 0b1 then {
-    // IA-32e mode (long mode): 4-level or 5-level paging
     let key = tlb_key(access);
     match (if access == PT_ImplicitWrite then None() else __tlb_lookup(linear, key)) {
       Some(paddr) => paddr,
       None() => {
-        let table_base : qword = CR3 & 0x000FFFFFFFFFF000;
-        let start_level : range(0, 4) =
-          if CR4[12] == 0b1 then 4 else 3;
-        let paddr = pt_walk(linear, access, table_base, start_level, all_rights);
+        let kind : PTCKind = if CR4[12] == 0b1 then PTC_Paging5 else PTC_Paging4;
+        let paddr = lin_translate(kind, linear, access);
         if access != PT_ImplicitWrite then __tlb_insert(linear, paddr, key);
         paddr
       },
     }
   } else if CR4[5] == 0b1 then {
-    // PAE paging (CR4.PAE=1, EFER.LMA=0)
-    pt_walk_pae(linear, access)
+    lin_translate(PTC_PAE, linear, access)
   } else {
-    // 32-bit non-PAE paging
-    pt_walk_32(linear, access)
+    lin_translate(PTC_Paging32, linear, access)
   }
 }

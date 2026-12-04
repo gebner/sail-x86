@@ -663,7 +663,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 
 #### 1.25.4 Cache/Memory Management
 - [x] INVLPG (invalidate TLB entry) — verified: 0F 01 /7 memory-only, CPL=0
-- [N/A] INVPCID (invalidate process-context identifier) — TLB is not modeled (no caching)
+- [x] INVPCID (invalidate process-context identifier) — types 0-3 invalidate the cached entries they select
 - [x] WBINVD (write-back and invalidate cache) — verified: NOP with CPL=0 check; WBNOINVD not implemented (hint variant)
 - [x] CLFLUSH, CLFLUSHOPT, CLWB (cache-line flush/writeback) — NOP in sequential model (0F AE /7 mem)
 - [N/A] CLDEMOTE (cache-line demote) — cache hint, NOP in sequential model
@@ -914,14 +914,15 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] Stack segment (SS.DPL = CPL) — SS descriptor not explicitly modeled; CPL tracked via cur_cpl register
 
 ### 4.3 Paging
-- [x] 4-level paging (PML4 → PDPT → PD → PT) — verified: pt_walk with level 3→0 recursion
+- [x] 4-level paging (PML4 → PDPT → PD → PT) — verified: lin_walk with level 3→0 recursion, one walker for 32-bit, PAE, 4-level and 5-level paging; access rights combined over all levels
 - [N/A] 5-level paging (PML5, when CR4.LA57 = 1) — 5-level paging not targeted; 4-level paging sufficient for Linux boot
 - [x] 4KB pages — verified: level 0 leaf, offset[11:0]
 - [x] 2MB large pages (PS bit in PDE) — verified: level 1 leaf with PS=1, offset[20:0]
 - [x] 1GB huge pages (PS bit in PDPTE) — verified: level 2 leaf with PS=1, offset[29:0]
 - [x] Page table entry format (P, R/W, U/S, PWT, PCD, A, D, PS, G, NX) — verified: P, R/W, U/S, A, D, PS, NX checked
 - [x] CR3 (page-directory base register) — verified: used in translate_addr, masked to PPN
-- [N/A] PCID (process-context identifiers, CR4.PCIDE) — TLB not modeled; no caching
+- [x] PCID (process-context identifiers, CR4.PCIDE) — cached entries are tagged with the PCID; MOV to CR3 bit 63 keeps them
+- [x] TLBs and paging-structure caches — nondeterministic (paging.sail `ptc`): walks may use any entry not yet invalidated as the SDM requires, and fills, also speculative ones, happen at will; EPT entries and VPIDs likewise
 - [x] NX (no-execute) bit support (IA32_EFER.NXE) — verified: XD bit[63] checked when EFER.NXE=1
 - [N/A] SMEP (CR4.SMEP — supervisor can't execute user pages) — access control checks not fully modeled; Linux boots with noapic/nolapic
 - [N/A] SMAP (CR4.SMAP — supervisor can't access user pages unless AC=1) — STAC/CLAC implemented but SMAP check not enforced in page walk

@@ -342,8 +342,8 @@ function exec_vmcall() = {
 // INVEPT / INVVPID (SDM Vol.3C §31.3)
 //
 // Encodings: 66 0F 38 80 /r (INVEPT), 66 0F 38 81 /r (INVVPID); r, m128.
-// The TLB is not tagged by EPTP or VPID, so every supported type flushes
-// it whole.
+// They invalidate the model's cached entries as the SDM requires (§29.4.3);
+// the C emulator's software TLB is not tagged and is flushed whole.
 // =========================================================================
 
 // Invalidation type: register operand, bits 31:0 outside 64-bit mode.
@@ -365,6 +365,15 @@ function exec_invept(r, m) = {
     vmx_fail(VMXERR_INVEPT_INVVPID_OPERAND);
     return ()
   };
+  // The guest-physical and combined mappings of the EP4TA, or all of them.
+  if ty == 0x0000000000000001 then {
+    let ep4ta : qword = desc[63..0] & 0x000FFFFFFFFFF000;
+    ptc_invalidate({ ptc_sel_ept() with sel_ep4ta = Some(ep4ta) });
+    ptc_invalidate({ ptc_sel_all() with sel_combined = Some(true), sel_ep4ta = Some(ep4ta) })
+  } else {
+    ptc_invalidate(ptc_sel_ept());
+    ptc_invalidate({ ptc_sel_all() with sel_combined = Some(true) })
+  };
   __tlb_flush();
   vmx_succeed()
 }
@@ -385,6 +394,15 @@ function exec_invvpid(r, m) = {
      | (ty == 0x0000000000000000 & ~(is_canonical_linear(desc[127..64]))) then {
     vmx_fail(VMXERR_INVEPT_INVVPID_OPERAND);
     return ()
+  };
+  // The linear and combined mappings of the VPID: for the address, all,
+  // or all but global ones; type 2 those of every VPID but 0.
+  let vpid : bits(16) = desc[15..0];
+  match ty[1..0] {
+    0b00 => ptc_invalidate({ ptc_sel_all() with sel_vpid = Some(vpid), sel_addr = Some(desc[127..64]) }),
+    0b01 => ptc_invalidate({ ptc_sel_all() with sel_vpid = Some(vpid) }),
+    0b10 => ptc_invalidate({ ptc_sel_all() with sel_not_vpid0 = true }),
+    _ => ptc_invalidate({ ptc_sel_all() with sel_vpid = Some(vpid), sel_globals = false }),
   };
   __tlb_flush();
   vmx_succeed()

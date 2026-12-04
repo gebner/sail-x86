@@ -725,6 +725,89 @@ TEST(paging_32bit_fault_not_present) {
   model.model_fini();
 }
 
+// 32-bit paging with PD[0] -> PT at 0x11000, identity-mapping 0-4 MB with
+// 4 KB pages; the PTE of 0x200000 gets `pte`.  The model's TLB always
+// caches and is always used (ptc_always).
+static void init_cached_32(x86::Model &model, u32 pte) {
+  init_model_32(model);
+  model.zptc_always = true;
+  model.zCR3 = 0x10000;
+  model.phys_mem.write32(0x10000, 0x11000 | 0x03);
+  for (u32 i = 0; i < 1024; i++)
+    model.phys_mem.write32(0x11000 + i * 4, (i << 12) | 0x03);
+  model.phys_mem.write32(0x11000 + 0x200 * 4, pte);
+  model.phys_mem.write32(0x200000, 0x11111111);
+  model.phys_mem.write32(0x201000, 0x22222222);
+  model.zGPR.data[7] = 0x200000;              // EDI: the address
+  model.zGPR.data[6] = 0x11000 + 0x200 * 4;   // ESI: its PTE
+}
+
+TEST(tlb_stale_until_invlpg) {
+  // SDM Vol.3A §4.10.4: a cached translation may be used after the PTE
+  // changes, until INVLPG invalidates it.
+  x86::Model model;
+  init_cached_32(model, 0x200003);
+  model.zGPR.data[1] = 0x201003;
+  u8 code[] = {
+    0x8B, 0x07,        // mov eax, [edi]
+    0x89, 0x0E,        // mov [esi], ecx: remap to 0x201000
+    0x8B, 0x1F,        // mov ebx, [edi]
+    0x0F, 0x01, 0x3F,  // invlpg [edi]
+    0x8B, 0x17,        // mov edx, [edi]
+    0xF4,
+  };
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ((u64)model.zGPR.data[3], 0x11111111UL);
+  ASSERT_EQ((u64)model.zGPR.data[2], 0x22222222UL);
+  model.model_fini();
+}
+
+TEST(tlb_global_survives_cr3_load) {
+  // MOV to CR3 invalidates the non-global translations only.
+  for (u32 global : {0, 1}) {
+    x86::Model model;
+    init_cached_32(model, 0x200003 | (global << 8));
+    model.zCR4 |= 1UL << 7;  // PGE
+    model.zGPR.data[1] = 0x201003 | (global << 8);
+    u8 code[] = {
+      0x8B, 0x07,        // mov eax, [edi]
+      0x89, 0x0E,        // mov [esi], ecx: remap to 0x201000
+      0x0F, 0x20, 0xDD,  // mov ebp, cr3
+      0x0F, 0x22, 0xDD,  // mov cr3, ebp
+      0x8B, 0x17,        // mov edx, [edi]
+      0xF4,
+    };
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ(global * 0x100000000UL + model.zGPR.data[2],
+              global * 0x100000000UL + (global ? 0x11111111UL : 0x22222222UL));
+    model.model_fini();
+  }
+}
+
+TEST(page_fault_invalidates_stale_entry) {
+  // A #PF on a stale read-only entry invalidates it (SDM Vol.3A
+  // §4.10.4.1), so the retry uses the writable PTE.
+  x86::Model model;
+  init_cached_32(model, 0x200061);  // present, read-only, accessed, dirty
+  model.zGPR.data[1] = 0x200063;
+  model.zGPR.data[2] = 0x33333333;
+  u8 code[] = {
+    0x8B, 0x07,  // mov eax, [edi]
+    0x89, 0x0E,  // mov [esi], ecx: make it writable
+    0x89, 0x17,  // mov [edi], edx
+    0xF4,
+  };
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_FAULTED);
+  ASSERT_EQ((u64)model.zfault_vector, 14UL);
+  ASSERT_EQ((u64)model.zfault_error_code, 3UL);
+  ASSERT_EQ((u64)model.zRIP, 0x100004UL);
+  for (int i = 0; i < 2; i++) model.zstep(UNIT);
+  ASSERT_EQ(model.zfault_pending, false);
+  ASSERT_EQ(model.zsystem_state, x86::zSysHalted);
+  ASSERT_EQ((u64)model.phys_mem.read32(0x200000), 0x33333333UL);
+  model.model_fini();
+}
+
 TEST(outs_page_boundary_width) {
   // SDM Vol.2B OUTS: each iteration reads only the transferred width.
   // ReactOS writes 512-byte blocks ending exactly at a page boundary.
@@ -991,6 +1074,9 @@ int main() {
   run_test_paging_32bit_identity_4kb();
   run_test_paging_32bit_4mb_page();
   run_test_paging_32bit_fault_not_present();
+  run_test_tlb_stale_until_invlpg();
+  run_test_tlb_global_survives_cr3_load();
+  run_test_page_fault_invalidates_stale_entry();
   run_test_outs_page_boundary_width();
   run_test_rep_outs_page_fault_restart();
 
