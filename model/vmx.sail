@@ -723,11 +723,13 @@ function vm_entry(is_launch) = {
   IA32_SYSENTER_ESP = vmcs.guest_sysenter_esp;
   IA32_SYSENTER_EIP = vmcs.guest_sysenter_eip;
   if vmcs.entry_controls[14] == 0b1 then IA32_PAT = vmcs.guest_pat;
-  // Without "load IA32_EFER", LMA and LME follow "IA-32e mode guest"
+  // Without "load IA32_EFER", LMA follows "IA-32e mode guest", and so does
+  // LME if the guest's CR0.PG is 1; otherwise LME is unmodified (SDM
+  // Vol.3C §27.3.2.1).
   if vmcs.entry_controls[15] == 0b1 then EFER = vmcs.guest_efer
   else {
     EFER[10] = vmcs.entry_controls[9];
-    EFER[8] = vmcs.entry_controls[9]
+    if vmcs.guest_cr0[31] == 0b1 then EFER[8] = vmcs.entry_controls[9]
   };
 
   // --- Load guest RIP, RSP, RFLAGS ---

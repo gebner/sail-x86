@@ -1532,6 +1532,9 @@ TEST(vm86_guest_entry_and_exit) {
   ASSERT_EQ(model.zcur_cpl, 3L);
   ASSERT_EQ((u64)model.zRIP, 0x100UL);
   ASSERT_EQ((u64)model.zread_rflags(UNIT), flags);
+  // Without "load IA32_EFER", the "IA-32e mode guest" control (0) gives LMA,
+  // but LME stays set when the guest's CR0.PG is 0 (SDM Vol.3C §27.3.2.1).
+  ASSERT_EQ((u64)model.zEFER & 0x500, 0x100UL);
 
   model.zstep(UNIT); // CPUID exits to the 64-bit host.
   ASSERT_EQ(model.zfault_pending, false);
