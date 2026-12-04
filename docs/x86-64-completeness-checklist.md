@@ -219,8 +219,8 @@ validity matches SDM (some are invalid in 64-bit mode).
 - [x] MULPS, MULSS — verified + KVM tests
 - [x] DIVPS, DIVSS — verified + KVM tests
 - [x] SQRTPS, SQRTSS — verified + KVM tests
-- [x] RCPPS, RCPSS (reciprocal approximation) — verified + KVM tests
-- [x] RSQRTPS, RSQRTSS (reciprocal sqrt approximation) — verified + KVM tests
+- [x] RCPPS, RCPSS (reciprocal approximation) — verified + KVM tests; the model leaves the result undefined except for ±0, ±inf and NaN inputs (the approximation differs between Intel and AMD), the C emulator returns the exact quotient
+- [x] RSQRTPS, RSQRTSS (reciprocal sqrt approximation) — verified + KVM tests; result undefined except for ±0, ±inf, NaN and negative inputs, as for RCPPS
 - [x] MAXPS, MAXSS (NaN handling per SDM) — verified, NaN bug fixed
 - [x] MINPS, MINSS (NaN handling per SDM) — verified, NaN bug fixed
 
@@ -554,8 +554,8 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 #### 1.15.11 AVX-512F Math/Special
 - [x] VGETEXPPD/PS/SD/SS (extract float exponent) — verified: implemented in insn_evex_fma.sail + 2 KVM tests
 - [x] VGETMANTPD/PS/SD/SS (extract float mantissa) — verified and **BUG FIXED**: imm8 field mapping was swapped (used [1:0] as sign control instead of [3:2]); added normalization interval support + 2 KVM tests
-- [x] VRCP14PD/PS/SD/SS (approximate reciprocal) — verified: implemented in insn_evex_fma.sail
-- [x] VRSQRT14PD/PS/SD/SS (approximate reciprocal sqrt) — verified: implemented in insn_evex_fma.sail
+- [x] VRCP14PD/PS/SD/SS (approximate reciprocal) — verified: implemented in insn_evex_fma.sail; result undefined except for special inputs
+- [x] VRSQRT14PD/PS/SD/SS (approximate reciprocal sqrt) — verified: implemented in insn_evex_fma.sail; result undefined except for special inputs
 - [N/A] VRCP28PD/PS/SD/SS (high-precision reciprocal, AVX-512ER) — AVX-512ER (Xeon Phi only) not targeted
 - [N/A] VRSQRT28PD/PS/SD/SS (high-precision recip sqrt, AVX-512ER) — AVX-512ER (Xeon Phi only) not targeted
 - [N/A] VEXP2PD/PS (base-2 exponential, AVX-512ER) — AVX-512ER (Xeon Phi only) not targeted
@@ -593,7 +593,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] VCVTPH2PD, VCVTDQ2PH, VCVTQQ2PH — FP16 conversions (MAP5)
 - [x] VFMADD132/213/231PH, VFMSUB132/213/231PH, VFNMADD132/213/231PH, VFNMSUB132/213/231PH — all 12 FP16 FMA forms (MAP6, 66 W=0)
 - [x] VCMPPH/SH, VCOMISH, VUCOMISH — FP16 compare (MAP3 0xC2 + MAP5 0x2E/0x2F)
-- [x] VRCPPH/SH, VRSQRTPH/SH — FP16 reciprocal/rsqrt (MAP6 0x4C-0x4F)
+- [x] VRCPPH/SH, VRSQRTPH/SH — FP16 reciprocal/rsqrt (MAP6 0x4C-0x4F); result undefined except for special inputs
 - [x] VSCALEFPH/SH, VGETEXPPH/SH, VGETMANTPH/SH — FP16 special ops (MAP6 0x2C/0x2D/0x42/0x43, MAP3 0x26/0x27)
 - [x] VREDUCEPH/SH, VRNDSCALEPH/SH, VFPCLASSPH/SH — FP16 reduce/round/classify (MAP3 0x56/0x57/0x08/0x0A/0x66/0x67)
 - [x] VFMADDSUBPH, VFMSUBADDPH — FP16 interleaved FMA (MAP6 0x96/0x97/0xA6/0xA7/0xB6/0xB7)
@@ -849,7 +849,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] XMM0-XMM15 (128-bit, base SSE) — verified: ZMM vector(32, zmmword), read_xmm/write_xmm access low 128 bits
 - [x] YMM0-YMM15 (256-bit, AVX) — verified: read_ymm/write_ymm access low 256 bits
 - [x] XMM16-XMM31, YMM16-YMM31, ZMM0-ZMM31 (512-bit, AVX-512) — verified: simd_idx = range(0,31), all 32 registers
-- [x] MXCSR (SSE control/status register) — verified: delegated to C++ externals (__ldmxcsr/__stmxcsr), rounding/FTZ/DAZ handled by host FPU
+- [x] MXCSR (SSE control/status register) — verified: a model register passed explicitly to each SSE/AVX FP extern (__fpe_*), which returns its result together with the exceptions raised; the externs are pure functions of their arguments (sound as opaque functions in extracted Lean); rounding/FTZ/DAZ computed with the host FPU
 
 ### 3.8 Opmask Registers
 - [x] k0-k7 (64-bit each in AVX-512) — verified: KREG vector(8, qword) in regs.sail:169
@@ -967,7 +967,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] #MF (16) — x87 FPU floating-point error; x87 exceptions always masked, no #MF delivery
 - [N/A] #AC (17) — alignment check; not modeled (see 4.5)
 - [x] #MC (18) — machine check — used as triple fault signal
-- [N/A] #XM (19) — SIMD floating-point exception; SSE exceptions always masked, no #XM delivery
+- [x] #XM (19) — SIMD floating-point exception: unmasked SSE/AVX exceptions raise #XM (#UD if CR4.OSXMMEXCPT=0), simd_fp_exceptions.sail
 - [N/A] #VE (20) — virtualization exception; VMX/EPT not modeled
 - [N/A] #CP (21) — control protection exception; CET not modeled
 - [N/A] #HV (28) — hypervisor injection; SEV-ES not modeled

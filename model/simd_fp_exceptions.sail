@@ -1,8 +1,10 @@
 // x86-64 — SIMD floating-point exceptions (SDM Vol.1 §11.5, Vol.3A §6.15
 // "Interrupt 19 — SIMD Floating-Point Exception (#XM)")
 //
-// The FP externs report the exceptions each operation raises as if all
-// were masked (__simd_fp_take_flags).  An instruction's flags are
+// The FP externs (__fpe_*, extern.sail) compute under the MXCSR register
+// and return the exceptions each operation raises as if all were masked;
+// their wrappers collect them in simd_fp_pending, which
+// __simd_fp_take_flags takes.  An instruction's flags are
 // accumulated in simd_fp_flags while it executes and committed at its end
 // (simd_fp_end):
 //   * if a pre-computation exception (IE, DE, ZE) is unmasked, only the
@@ -88,7 +90,7 @@ val simd_fp_begin : unit -> unit
 function simd_fp_begin() = {
   let _ = __simd_fp_take_flags();
   simd_fp_reset();
-  if __stmxcsr()[12..7] != 0b111111 then {
+  if MXCSR[12..7] != 0b111111 then {
     simd_fp_snapshot = true;
     simd_fp_saved_zmm = ZMM;
     simd_fp_saved_gpr = GPR;
@@ -108,10 +110,10 @@ function simd_fp_end() = {
   let snapshot = simd_fp_snapshot;
   simd_fp_reset();
   if f != zeros() then {
-    let mxcsr = __stmxcsr();
+    let mxcsr = MXCSR;
     let unmasked = f & ~(mxcsr[12..7]);
     let report = if (f & SIMD_FP_PRE & unmasked) != zeros() then f & SIMD_FP_PRE else f;
-    __ldmxcsr(mxcsr | zero_extend(report));
+    MXCSR = mxcsr | zero_extend(report);
     if (report & unmasked) != zeros() then {
       if snapshot then {
         ZMM = simd_fp_saved_zmm;

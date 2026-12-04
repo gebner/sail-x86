@@ -1408,7 +1408,7 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
   }
 
   // Set ZMM registers and MXCSR
-  model.mxcsr_state.mxcsr = tc.initial.mxcsr;
+  model.zMXCSR = tc.initial.mxcsr;
   for (int i = 0; i < 32; i++) {
     u8 bytes[64];
     memcpy(bytes, &tc.initial.xmm[i].q[0], 64);
@@ -1579,7 +1579,7 @@ done:
     .rflags = rflags,
   };
 
-  state.mxcsr = model.mxcsr_state.mxcsr;
+  state.mxcsr = model.zMXCSR;
   read_vector_state(state);
   state.dr6 = model.zDR6;
   state.dr7 = model.zDR7;

@@ -438,7 +438,7 @@ function fetch_modrm_raw(pfx) = {
 // accesses" use decode_xmm_src_aligned.
 val check_sse_src_alignment : MemRef -> unit
 function check_sse_src_alignment(m) =
-  if __stmxcsr()[17] == bitzero then check_alignment(m, 16)
+  if MXCSR[17] == bitzero then check_alignment(m, 16)
 
 // Helper: decode XMM src operand value (read from register or memory).
 // Enforces 16-byte alignment for memory operands (legacy SSE default).

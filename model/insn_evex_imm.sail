@@ -713,7 +713,7 @@ function dispatch_evex_imm(op, pfx) = {
     let n : range(8, 32) = match pfx.evex_ll { 0 => 8, 1 => 16, _ => 32 };
     let dest = modrm_xrm_evex(modrm, pfx, n);
     let imm = fetch(1);
-    let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else __stmxcsr()[14..13];
+    let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else MXCSR[14..13];
     match evex_sae_ll(pfx, dest) {
       0 => {
         let res = avx_vcvtps2ph(read_simd(128, src), rc);

@@ -1098,7 +1098,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             var xcr : qword = XCR0;
             if ecx_val == 0x00000001 then {
               xcr = XCR0 & xinuse();
-              if XCR0[1] == bitone & __stmxcsr() != 0x00001F80 then
+              if XCR0[1] == bitone & MXCSR != 0x00001F80 then
                 xcr[1] = if (undefined : bool) then xcr[1] else bitone
             };
             v(RAX) = xcr[31..0];
@@ -1916,7 +1916,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // LDMXCSR m32 and STMXCSR m32 (SDM Vol.2A LDMXCSR and Vol.2B
         // STMXCSR: exception class 5)
         2 => { check_cr0_sse(); load_mxcsr(rm_mem(dest)) },
-        3 => { check_cr0_sse(); rm_mem(dest) = __stmxcsr() },
+        3 => { check_cr0_sse(); rm_mem(dest) = MXCSR },
 
         // XSAVE m (#NM if CR0.TS = 1, whatever CR0.EM, as for the whole
         // XSAVE family: SDM Vol.2D XSAVE)

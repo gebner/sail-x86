@@ -205,13 +205,13 @@ function mxcsr_mask() = if MXCSR_MASK == zeros() then 0x0000FFBF else MXCSR_MASK
 val load_mxcsr : dword -> unit
 function load_mxcsr(value) = {
   if (value & ~(mxcsr_mask())) != zeros() then raise_GP0();
-  __ldmxcsr(value)
+  MXCSR = value
 }
 
 // Save just MXCSR and MXCSR_MASK (shared between SSE and AVX)
 val xsave_mxcsr : qword -> unit
 function xsave_mxcsr(base) = {
-  write_mem(base + 24, __stmxcsr());
+  write_mem(base + 24, MXCSR);
   write_mem(base + 28, MXCSR_MASK)
 }
 
@@ -233,7 +233,7 @@ function xsave_sse(base) = {
 // (check_image_mxcsr) before loading any state.
 val xrstor_mxcsr : qword -> unit
 function xrstor_mxcsr(base) = {
-  __ldmxcsr(read_mem(base + 24))
+  MXCSR = read_mem(base + 24)
 }
 
 val xrstor_xmm : qword -> unit
@@ -293,7 +293,7 @@ function exec_fxrstor(base, w) = {
   xrstor_x87(base, w, true);
   if osfxsr then xrstor_sse(base)
   else {
-    __ldmxcsr((undefined : dword) & mxcsr_mask());
+    MXCSR = (undefined : dword) & mxcsr_mask();
     foreach (i from 0 to legacy_xmm_count() - 1) {
       ZMM[i][127..0] = undefined
     }
@@ -493,7 +493,7 @@ function xinit_xmm() = {
 val xinit_sse : unit -> unit
 function xinit_sse() = {
   xinit_xmm();
-  __ldmxcsr(0x00001F80)
+  MXCSR = 0x00001F80
 }
 
 val xinit_avx : unit -> unit
@@ -690,7 +690,7 @@ val exec_xsavec : (qword, qword, bool) -> unit
 function exec_xsavec(base, mask, w) = {
   let rfbm : qword = mask & XCR0;
   var save : qword = rfbm & xinuse_saved();
-  if rfbm[1] == bitone & __stmxcsr() != 0x00001F80 then
+  if rfbm[1] == bitone & MXCSR != 0x00001F80 then
     save[1] = if (undefined : bool) then save[1] else bitone;
 
   // Save legacy region (same offsets as standard format)

@@ -3134,7 +3134,7 @@ TEST(sse_mxcsr_exception_flags) {
     set_xmm(model, 1, c.b);
     u8 code[] = {0xF2, 0x0F, c.op, 0xC1, 0xF4};
     ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
-    ASSERT_EQ(model.mxcsr_state.mxcsr, c.mxcsr);
+    ASSERT_EQ(model.zMXCSR, c.mxcsr);
     model.model_fini();
   }
 }
@@ -3146,14 +3146,14 @@ TEST(sse_unmasked_exception_xm) {
     x86::Model model;
     init_model(model);
     if (osxmmexcpt) model.zCR4 |= 1UL << 10;
-    model.mxcsr_state.mxcsr = 0x1F80 & ~0x200;  // unmask ZE
+    model.zMXCSR = 0x1F80 & ~0x200;  // unmask ZE
     set_xmm(model, 0, F64_ONE);
     set_xmm(model, 1, 0);
     u8 code[] = {0xF2, 0x0F, 0x5E, 0xC1, 0xF4};  // DIVSD XMM0, XMM1
     ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_FAULTED);
     ASSERT_EQ((u64)model.zfault_vector, osxmmexcpt ? 19UL : 6UL);
     ASSERT_EQ(get_xmm_lo(model, 0), F64_ONE);
-    ASSERT_EQ(model.mxcsr_state.mxcsr, 0x1D84U);
+    ASSERT_EQ(model.zMXCSR, 0x1D84U);
     model.model_fini();
   }
 }
@@ -3167,7 +3167,7 @@ TEST(sse_comis_signals_qnan) {
     set_xmm(model, 1, 0x3F800000);
     u8 code[] = {0x0F, (u8)(signaling ? 0x2F : 0x2E), 0xC1, 0xF4};
     ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
-    ASSERT_EQ(model.mxcsr_state.mxcsr, signaling ? 0x1F81U : 0x1F80U);
+    ASSERT_EQ(model.zMXCSR, signaling ? 0x1F81U : 0x1F80U);
     model.model_fini();
   }
 }
@@ -3189,7 +3189,7 @@ TEST(evex_masked_lane_and_sae_suppress_flags) {
     model.zKREG.data[1] = k;
     u8 code[] = {0x62, 0xF1, 0x74, 0x09, 0x5E, 0xC2, 0xF4};
     ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
-    ASSERT_EQ(model.mxcsr_state.mxcsr, k == 3 ? 0x1F84U : 0x1F80U);
+    ASSERT_EQ(model.zMXCSR, k == 3 ? 0x1F84U : 0x1F80U);
     model.model_fini();
   }
   // VDIVSS XMM0, XMM1, XMM2 {rn-sae}: 1/0 raises nothing.
@@ -3200,7 +3200,7 @@ TEST(evex_masked_lane_and_sae_suppress_flags) {
   set_xmm(model, 2, 0);
   u8 code[] = {0x62, 0xF1, 0x76, 0x18, 0x5E, 0xC2, 0xF4};
   ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
-  ASSERT_EQ(model.mxcsr_state.mxcsr, 0x1F80U);
+  ASSERT_EQ(model.zMXCSR, 0x1F80U);
   ASSERT_EQ(get_xmm_lo(model, 0) & 0xFFFFFFFF, 0x7F800000ULL);
   model.model_fini();
 }

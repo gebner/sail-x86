@@ -312,11 +312,11 @@ function evex_exec_narrow_store(op, src_eb, dst_eb, modrm, pfx) = {
 // and returns (effective_ll, saved_mxcsr). Call evex_end_rc() to restore.
 val evex_begin_rc : (Prefixes, bool) -> (range(0, 3), dword)
 function evex_begin_rc(pfx, is_reg) = {
-  let saved = __stmxcsr();
+  let saved = MXCSR;
   if pfx.evex_b & is_reg then {
     simd_fp_sae = true;
     // LL encodes rounding control; override MXCSR RC (bits 14:13)
-    __ldmxcsr((saved & 0xFFFF9FFF) | to_bits(32, pfx.evex_ll * 8192));
+    MXCSR = (saved & 0xFFFF9FFF) | to_bits(32, pfx.evex_ll * 8192);
     (2, saved)  // force 512-bit vector length
   } else {
     (pfx.evex_ll, saved)
@@ -333,7 +333,7 @@ function evex_begin_rc_xrm(pfx, src) = {
 // Restores only the rounding control: the instruction's exception flags
 // are committed to MXCSR at its end (simd_fp_end).
 val evex_end_rc : dword -> unit
-function evex_end_rc(saved) = __ldmxcsr((__stmxcsr() & 0xFFFF9FFF) | (saved & 0x00006000))
+function evex_end_rc(saved) = { MXCSR = (MXCSR & 0xFFFF9FFF) | (saved & 0x00006000) }
 
 // EVEX dispatch helpers — absorb common modrm + mask + write pattern
 

@@ -160,7 +160,7 @@ static inline u64 f64_daz_bits(u64 a, u32 mxcsr) {
 // =========================================================================
 //
 // Each SSE/AVX FP extern ORs the exceptions its operation raises into
-// mxcsr_state.raised; the model takes them with __simd_fp_take_flags and
+// mxcsr_state.raised and returns them with its result; the model
 // decides (per masks, AVX-512 write masks and {sae}) what reaches MXCSR or
 // becomes #XM.  The flags reported here are those for the operation's raw
 // (pre-DAZ) operands as if every exception were masked, except that UE is
@@ -543,6 +543,22 @@ static u32 fixupimm_flags(u64 src1, u64 imm, const FpFormat &f) {
 #define RAISE_FP(x) (mxcsr_state.raised |= (x))
 #define GUEST_MXCSR (mxcsr_state.mxcsr)
 
+// The model passes each SSE/AVX FP extern (__fpe_*) the MXCSR to compute
+// under and takes the exceptions with the result; mxcsr_state is only the
+// scratch space of one call.
+static inline void fp_enter(MXCSRState &s, u64 mxcsr) {
+  s.mxcsr = (u32)mxcsr;
+  s.raised = 0;
+}
+
+template <class R, class V>
+static inline R fp_leave(MXCSRState &s, V v) {
+  R out;
+  out.zr = v;
+  out.zf = s.raised & 0x3F;
+  return out;
+}
+
 // =========================================================================
 // Helper: convert between lbits (Sail arbitrary-width bitvector) and bytes
 // =========================================================================
@@ -603,535 +619,675 @@ static bool f64_nan_prop(u64 a, u64 b, u64 *out) {
   return true;
 }
 
-u64 Model::z__f32_add(u64 a, u64 b) {
-  RAISE_FP(native_addss(a, b, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f32_nan_prop(a, b, &nr))
-    return nr;
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fa + fb, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_add(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_addss(a, b, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    u64 nr;
+    if (f32_nan_prop(a, b, &nr))
+      return nr;
+    float fa;
+    float fb;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(fa + fb, mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_sub(u64 a, u64 b) {
-  RAISE_FP(native_subss(a, b, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f32_nan_prop(a, b, &nr))
-    return nr;
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fa - fb, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_sub(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_subss(a, b, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    u64 nr;
+    if (f32_nan_prop(a, b, &nr))
+      return nr;
+    float fa;
+    float fb;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(fa - fb, mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_mul(u64 a, u64 b) {
-  RAISE_FP(native_mulss(a, b, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f32_nan_prop(a, b, &nr))
-    return nr;
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fa * fb, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_mul(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_mulss(a, b, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    u64 nr;
+    if (f32_nan_prop(a, b, &nr))
+      return nr;
+    float fa;
+    float fb;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(fa * fb, mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_div(u64 a, u64 b) {
-  RAISE_FP(native_divss(a, b, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f32_nan_prop(a, b, &nr))
-    return nr;
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fa / fb, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_div(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_divss(a, b, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    u64 nr;
+    if (f32_nan_prop(a, b, &nr))
+      return nr;
+    float fa;
+    float fb;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(fa / fb, mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_sqrt(u64 a) {
-  RAISE_FP(native_sqrtss(0, a, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(sqrtf(fa), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_sqrt(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_sqrtss(0, a, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    float fa;
+    memcpy(&fa, &a, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(sqrtf(fa), mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_min(u64 a, u64 b) {
-  RAISE_FP(native_minss(a, b, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  float fr;
-  // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
-  if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
-    fr = fb;
-  } else if (fa == 0.0f && fb == 0.0f) {
-    fr = fb;
-  } else {
-    fr = fa < fb ? fa : fb;
-  }
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_min(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_minss(a, b, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    float fa;
+    float fb;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    float fr;
+    // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
+    if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
+      fr = fb;
+    } else if (fa == 0.0f && fb == 0.0f) {
+      fr = fb;
+    } else {
+      fr = fa < fb ? fa : fb;
+    }
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_max(u64 a, u64 b) {
-  RAISE_FP(native_maxss(a, b, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  float fr;
-  // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
-  if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
-    fr = fb;
-  } else if (fa == 0.0f && fb == 0.0f) {
-    fr = fb;
-  } else {
-    fr = fa > fb ? fa : fb;
-  }
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_max(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_maxss(a, b, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    float fa;
+    float fb;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    float fr;
+    // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
+    if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
+      fr = fb;
+    } else if (fa == 0.0f && fb == 0.0f) {
+      fr = fb;
+    } else {
+      fr = fa > fb ? fa : fb;
+    }
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_rcp(u64 a) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  float fr = 1.0f / fa;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_rcp(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    float fa;
+    memcpy(&fa, &a, 4);
+    float fr = 1.0f / fa;
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_rsqrt(u64 a) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  float fr = 1.0f / sqrtf(fa);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_rsqrt(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    float fa;
+    memcpy(&fa, &a, 4);
+    float fr = 1.0f / sqrtf(fa);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_round(u64 a, u64 imm8) {
-  RAISE_FP(round_flags(a, imm8 & 0x0F, FMT32, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  float fr = round_scaled(fa, imm8 & 0x0F, mxcsr_state.mxcsr, 24);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_round(uint64_t zmxcsr, u64 a, u64 imm8) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(round_flags(a, imm8 & 0x0F, FMT32, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    float fa;
+    memcpy(&fa, &a, 4);
+    float fr = round_scaled(fa, imm8 & 0x0F, mxcsr_state.mxcsr, 24);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
 // =========================================================================
 // IEEE 754 double-precision (f64) operations
 // =========================================================================
 
-u64 Model::z__f64_add(u64 a, u64 b) {
-  RAISE_FP(native_addsd(a, b, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f64_nan_prop(a, b, &nr))
-    return nr;
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fa + fb, mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_add(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_addsd(a, b, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    u64 nr;
+    if (f64_nan_prop(a, b, &nr))
+      return nr;
+    double fa;
+    double fb;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(fa + fb, mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_sub(u64 a, u64 b) {
-  RAISE_FP(native_subsd(a, b, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f64_nan_prop(a, b, &nr))
-    return nr;
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fa - fb, mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_sub(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_subsd(a, b, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    u64 nr;
+    if (f64_nan_prop(a, b, &nr))
+      return nr;
+    double fa;
+    double fb;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(fa - fb, mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_mul(u64 a, u64 b) {
-  RAISE_FP(native_mulsd(a, b, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f64_nan_prop(a, b, &nr))
-    return nr;
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fa * fb, mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_mul(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_mulsd(a, b, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    u64 nr;
+    if (f64_nan_prop(a, b, &nr))
+      return nr;
+    double fa;
+    double fb;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(fa * fb, mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_div(u64 a, u64 b) {
-  RAISE_FP(native_divsd(a, b, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f64_nan_prop(a, b, &nr))
-    return nr;
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fa / fb, mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_div(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_divsd(a, b, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    u64 nr;
+    if (f64_nan_prop(a, b, &nr))
+      return nr;
+    double fa;
+    double fb;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(fa / fb, mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_sqrt(u64 a) {
-  RAISE_FP(native_sqrtsd(0, a, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(sqrt(fa), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_sqrt(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_sqrtsd(0, a, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    double fa;
+    memcpy(&fa, &a, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(sqrt(fa), mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_min(u64 a, u64 b) {
-  RAISE_FP(native_minsd(a, b, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  double fr;
-  // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
-  if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
-    fr = fb;
-  } else if (fa == 0.0 && fb == 0.0) {
-    fr = fb;
-  } else {
-    fr = fa < fb ? fa : fb;
-  }
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_min(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_minsd(a, b, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    double fa;
+    double fb;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    double fr;
+    // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
+    if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
+      fr = fb;
+    } else if (fa == 0.0 && fb == 0.0) {
+      fr = fb;
+    } else {
+      fr = fa < fb ? fa : fb;
+    }
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_max(u64 a, u64 b) {
-  RAISE_FP(native_maxsd(a, b, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  double fr;
-  // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
-  if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
-    fr = fb;
-  } else if (fa == 0.0 && fb == 0.0) {
-    fr = fb;
-  } else {
-    fr = fa > fb ? fa : fb;
-  }
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_max(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_maxsd(a, b, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    double fa;
+    double fb;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    double fr;
+    // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
+    if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
+      fr = fb;
+    } else if (fa == 0.0 && fb == 0.0) {
+      fr = fb;
+    } else {
+      fr = fa > fb ? fa : fb;
+    }
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_round(u64 a, u64 imm8) {
-  RAISE_FP(round_flags(a, imm8 & 0x0F, FMT64, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  double fr = round_scaled(fa, imm8 & 0x0F, mxcsr_state.mxcsr, 53);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_round(uint64_t zmxcsr, u64 a, u64 imm8) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(round_flags(a, imm8 & 0x0F, FMT64, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    double fa;
+    memcpy(&fa, &a, 8);
+    double fr = round_scaled(fa, imm8 & 0x0F, mxcsr_state.mxcsr, 53);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // =========================================================================
 // FP comparison
 // =========================================================================
 
-enum zFPCompareResult Model::z__f32_compare(u64 a, u64 b) {
-  RAISE_FP(native_ucomiss(a, b, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  if (__builtin_isnan(fa) || __builtin_isnan(fb))
-    return zFP_UNORDERED;
-  if (fa < fb)
-    return zFP_LT;
-  if (fa > fb)
-    return zFP_GT;
-  return zFP_EQ;
+struct zfprcmp Model::z__fpe_f32_compare(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  enum zFPCompareResult zr_ = [&]() -> enum zFPCompareResult {
+    RAISE_FP(native_ucomiss(a, b, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    float fa;
+    float fb;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    if (__builtin_isnan(fa) || __builtin_isnan(fb))
+      return zFP_UNORDERED;
+    if (fa < fb)
+      return zFP_LT;
+    if (fa > fb)
+      return zFP_GT;
+    return zFP_EQ;
+  }();
+  return fp_leave<struct zfprcmp>(mxcsr_state, zr_);
 }
 
-enum zFPCompareResult Model::z__f64_compare(u64 a, u64 b) {
-  RAISE_FP(native_ucomisd(a, b, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  if (__builtin_isnan(fa) || __builtin_isnan(fb))
-    return zFP_UNORDERED;
-  if (fa < fb)
-    return zFP_LT;
-  if (fa > fb)
-    return zFP_GT;
-  return zFP_EQ;
+struct zfprcmp Model::z__fpe_f64_compare(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  enum zFPCompareResult zr_ = [&]() -> enum zFPCompareResult {
+    RAISE_FP(native_ucomisd(a, b, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    double fa;
+    double fb;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    if (__builtin_isnan(fa) || __builtin_isnan(fb))
+      return zFP_UNORDERED;
+    if (fa < fb)
+      return zFP_LT;
+    if (fa > fb)
+      return zFP_GT;
+    return zFP_EQ;
+  }();
+  return fp_leave<struct zfprcmp>(mxcsr_state, zr_);
 }
 
-enum zFPCompareResult Model::z__f16_compare(u64 a, u64 b) {
-  {
-    u32 flags = 0;
-    fp_operand_flags({a, b}, FMT16, GUEST_MXCSR, &flags);
-    RAISE_FP(flags);
-  }
-  // Convert FP16 to FP32 for comparison
-  _Float16 ha;
-  _Float16 hb;
-  uint16_t ua = (uint16_t)a;
-  uint16_t ub = (uint16_t)b;
-  memcpy(&ha, &ua, 2);
-  memcpy(&hb, &ub, 2);
-  float fa = (float)ha;
-  float fb = (float)hb;
-  if (__builtin_isnan(fa) || __builtin_isnan(fb))
-    return zFP_UNORDERED;
-  if (fa < fb)
-    return zFP_LT;
-  if (fa > fb)
-    return zFP_GT;
-  return zFP_EQ;
+struct zfprcmp Model::z__fpe_f16_compare(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  enum zFPCompareResult zr_ = [&]() -> enum zFPCompareResult {
+    {
+      u32 flags = 0;
+      fp_operand_flags({a, b}, FMT16, GUEST_MXCSR, &flags);
+      RAISE_FP(flags);
+    }
+    // Convert FP16 to FP32 for comparison
+    _Float16 ha;
+    _Float16 hb;
+    uint16_t ua = (uint16_t)a;
+    uint16_t ub = (uint16_t)b;
+    memcpy(&ha, &ua, 2);
+    memcpy(&hb, &ub, 2);
+    float fa = (float)ha;
+    float fb = (float)hb;
+    if (__builtin_isnan(fa) || __builtin_isnan(fb))
+      return zFP_UNORDERED;
+    if (fa < fb)
+      return zFP_LT;
+    if (fa > fb)
+      return zFP_GT;
+    return zFP_EQ;
+  }();
+  return fp_leave<struct zfprcmp>(mxcsr_state, zr_);
 }
 
 // =========================================================================
 // Int <-> Float conversions
 // =========================================================================
 
-u64 Model::z__int32_to_f64(u64 a) {
-  i32 ia = (i32)a;
-  double fr = (double)ia;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_int32_to_f64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    i32 ia = (i32)a;
+    double fr = (double)ia;
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__int64_to_f64(u64 a) {
-  RAISE_FP(native_cvtsi2sd64(a, GUEST_MXCSR));
-  i64 ia = (i64)a;
-  SYNC_MXCSR_RC();
-  double fr = (double)ia;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_int64_to_f64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtsi2sd64(a, GUEST_MXCSR));
+    i64 ia = (i64)a;
+    SYNC_MXCSR_RC();
+    double fr = (double)ia;
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__int32_to_f32(u64 a) {
-  RAISE_FP(native_cvtsi2ss32(a, GUEST_MXCSR));
-  i32 ia = (i32)a;
-  SYNC_MXCSR_RC();
-  float fr = (float)ia;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_int32_to_f32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtsi2ss32(a, GUEST_MXCSR));
+    i32 ia = (i32)a;
+    SYNC_MXCSR_RC();
+    float fr = (float)ia;
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__int64_to_f32(u64 a) {
-  RAISE_FP(native_cvtsi2ss64(a, GUEST_MXCSR));
-  i64 ia = (i64)a;
-  SYNC_MXCSR_RC();
-  float fr = (float)ia;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_int64_to_f32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtsi2ss64(a, GUEST_MXCSR));
+    i64 ia = (i64)a;
+    SYNC_MXCSR_RC();
+    float fr = (float)ia;
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_int32(u64 a) {
-  RAISE_FP(native_cvtsd2si32(a, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u32)INT32_MIN;
-  set_rounding((mxcsr_state.mxcsr >> 13) & 3);
-  long long r = llrint(fa);
-  if (r > INT32_MAX || r < INT32_MIN)
-    return (u32)INT32_MIN;
-  return (u32)(i32)r;
+struct zfpr32 Model::z__fpe_f64_to_int32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtsd2si32(a, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    double fa;
+    memcpy(&fa, &a, 8);
+    if (__builtin_isnan(fa) || __builtin_isinf(fa))
+      return (u32)INT32_MIN;
+    set_rounding((mxcsr_state.mxcsr >> 13) & 3);
+    long long r = llrint(fa);
+    if (r > INT32_MAX || r < INT32_MIN)
+      return (u32)INT32_MIN;
+    return (u32)(i32)r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_int64(u64 a) {
-  RAISE_FP(native_cvtsd2si64(a, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u64)INT64_MIN;
-  set_rounding((mxcsr_state.mxcsr >> 13) & 3);
-  long long r = llrint(fa);
-  return (u64)r;
+struct zfpr64 Model::z__fpe_f64_to_int64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtsd2si64(a, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    double fa;
+    memcpy(&fa, &a, 8);
+    if (__builtin_isnan(fa) || __builtin_isinf(fa))
+      return (u64)INT64_MIN;
+    set_rounding((mxcsr_state.mxcsr >> 13) & 3);
+    long long r = llrint(fa);
+    return (u64)r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_int32(u64 a) {
-  RAISE_FP(native_cvtss2si32(a, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u32)INT32_MIN;
-  set_rounding((mxcsr_state.mxcsr >> 13) & 3);
-  long long r = llrintf(fa);
-  if (r > INT32_MAX || r < INT32_MIN)
-    return (u32)INT32_MIN;
-  return (u32)(i32)r;
+struct zfpr32 Model::z__fpe_f32_to_int32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtss2si32(a, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    float fa;
+    memcpy(&fa, &a, 4);
+    if (__builtin_isnan(fa) || __builtin_isinf(fa))
+      return (u32)INT32_MIN;
+    set_rounding((mxcsr_state.mxcsr >> 13) & 3);
+    long long r = llrintf(fa);
+    if (r > INT32_MAX || r < INT32_MIN)
+      return (u32)INT32_MIN;
+    return (u32)(i32)r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_int64(u64 a) {
-  RAISE_FP(native_cvtss2si64(a, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u64)INT64_MIN;
-  set_rounding((mxcsr_state.mxcsr >> 13) & 3);
-  long long r = llrintf(fa);
-  return (u64)r;
+struct zfpr64 Model::z__fpe_f32_to_int64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtss2si64(a, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    float fa;
+    memcpy(&fa, &a, 4);
+    if (__builtin_isnan(fa) || __builtin_isinf(fa))
+      return (u64)INT64_MIN;
+    set_rounding((mxcsr_state.mxcsr >> 13) & 3);
+    long long r = llrintf(fa);
+    return (u64)r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_int32_trunc(u64 a) {
-  RAISE_FP(native_cvttsd2si32(a, GUEST_MXCSR));
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u32)INT32_MIN;
-  long long r = (long long)fa;
-  if (r > INT32_MAX || r < INT32_MIN)
-    return (u32)INT32_MIN;
-  return (u32)(i32)r;
+struct zfpr32 Model::z__fpe_f64_to_int32_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvttsd2si32(a, GUEST_MXCSR));
+    double fa;
+    memcpy(&fa, &a, 8);
+    if (__builtin_isnan(fa) || __builtin_isinf(fa))
+      return (u32)INT32_MIN;
+    long long r = (long long)fa;
+    if (r > INT32_MAX || r < INT32_MIN)
+      return (u32)INT32_MIN;
+    return (u32)(i32)r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_int64_trunc(u64 a) {
-  RAISE_FP(native_cvttsd2si64(a, GUEST_MXCSR));
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u64)INT64_MIN;
-  // Use long double to avoid UB for values near INT64 boundary
-  long double ld = (long double)fa;
-  if (ld > (long double)INT64_MAX || ld < (long double)INT64_MIN)
-    return (u64)INT64_MIN;
-  return (u64)(i64)fa;
+struct zfpr64 Model::z__fpe_f64_to_int64_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvttsd2si64(a, GUEST_MXCSR));
+    double fa;
+    memcpy(&fa, &a, 8);
+    if (__builtin_isnan(fa) || __builtin_isinf(fa))
+      return (u64)INT64_MIN;
+    // Use long double to avoid UB for values near INT64 boundary
+    long double ld = (long double)fa;
+    if (ld > (long double)INT64_MAX || ld < (long double)INT64_MIN)
+      return (u64)INT64_MIN;
+    return (u64)(i64)fa;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_int32_trunc(u64 a) {
-  RAISE_FP(native_cvttss2si32(a, GUEST_MXCSR));
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u32)INT32_MIN;
-  long long r = (long long)fa;
-  if (r > INT32_MAX || r < INT32_MIN)
-    return (u32)INT32_MIN;
-  return (u32)(i32)r;
+struct zfpr32 Model::z__fpe_f32_to_int32_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvttss2si32(a, GUEST_MXCSR));
+    float fa;
+    memcpy(&fa, &a, 4);
+    if (__builtin_isnan(fa) || __builtin_isinf(fa))
+      return (u32)INT32_MIN;
+    long long r = (long long)fa;
+    if (r > INT32_MAX || r < INT32_MIN)
+      return (u32)INT32_MIN;
+    return (u32)(i32)r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_int64_trunc(u64 a) {
-  RAISE_FP(native_cvttss2si64(a, GUEST_MXCSR));
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u64)INT64_MIN;
-  // float can't represent values > 2^63, so no overflow possible for in-range values
-  long double ld = (long double)fa;
-  if (ld > (long double)INT64_MAX || ld < (long double)INT64_MIN)
-    return (u64)INT64_MIN;
-  return (u64)(i64)fa;
+struct zfpr64 Model::z__fpe_f32_to_int64_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvttss2si64(a, GUEST_MXCSR));
+    float fa;
+    memcpy(&fa, &a, 4);
+    if (__builtin_isnan(fa) || __builtin_isinf(fa))
+      return (u64)INT64_MIN;
+    // float can't represent values > 2^63, so no overflow possible for in-range values
+    long double ld = (long double)fa;
+    if (ld > (long double)INT64_MAX || ld < (long double)INT64_MIN)
+      return (u64)INT64_MIN;
+    return (u64)(i64)fa;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_f32(u64 a) {
-  RAISE_FP(native_cvtsd2ss(0, a, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz((float)fa, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f64_to_f32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtsd2ss(0, a, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    double fa;
+    memcpy(&fa, &a, 8);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz((float)fa, mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_f64(u64 a) {
-  RAISE_FP(native_cvtss2sd(0, a, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  double fr = (double)fa;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f32_to_f64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(native_cvtss2sd(0, a, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    float fa;
+    memcpy(&fa, &a, 4);
+    double fr = (double)fa;
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // x87 FPU state is now managed in Sail (core/x87_regs.sail).
@@ -1579,25 +1735,6 @@ void Model::z__f80_extract_significand(lbits *rop, lbits a) {
 }
 
 // =========================================================================
-// MXCSR
-// =========================================================================
-
-unit Model::z__ldmxcsr(u64 val) {
-  mxcsr_state.mxcsr = (u32)val;
-  return UNIT;
-}
-
-u64 Model::z__stmxcsr(unit) {
-  return mxcsr_state.mxcsr;
-}
-
-u64 Model::z__simd_fp_take_flags(unit) {
-  u64 flags = mxcsr_state.raised & 0x3F;
-  mxcsr_state.raised = 0;
-  return flags;
-}
-
-// =========================================================================
 // RDTSC
 // =========================================================================
 
@@ -1691,156 +1828,188 @@ unit Model::z__syscall(u64 rip, u64 rflags) {
 // FMA (fused multiply-add) primitives
 // =========================================================================
 
-u64 Model::z__f32_fmadd(u64 a, u64 b, u64 c) {
-  RAISE_FP(host_has_fma() ? native_vfmadd213ss(a, b, c, GUEST_MXCSR)
-                          : soft_fma_flags(a, b, c, false, false, FMT32, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  c = f32_daz_bits(c, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  float fc;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  memcpy(&fc, &c, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fmaf(fa, fb, fc), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_fmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(host_has_fma() ? native_vfmadd213ss(a, b, c, GUEST_MXCSR)
+                            : soft_fma_flags(a, b, c, false, false, FMT32, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    c = f32_daz_bits(c, mxcsr_state.mxcsr);
+    float fa;
+    float fb;
+    float fc;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    memcpy(&fc, &c, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(fmaf(fa, fb, fc), mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_fmsub(u64 a, u64 b, u64 c) {
-  RAISE_FP(host_has_fma() ? native_vfmsub213ss(a, b, c, GUEST_MXCSR)
-                          : soft_fma_flags(a, b, c, false, true, FMT32, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  c = f32_daz_bits(c, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  float fc;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  memcpy(&fc, &c, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fmaf(fa, fb, -fc), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_fmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(host_has_fma() ? native_vfmsub213ss(a, b, c, GUEST_MXCSR)
+                            : soft_fma_flags(a, b, c, false, true, FMT32, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    c = f32_daz_bits(c, mxcsr_state.mxcsr);
+    float fa;
+    float fb;
+    float fc;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    memcpy(&fc, &c, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(fmaf(fa, fb, -fc), mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_fnmadd(u64 a, u64 b, u64 c) {
-  RAISE_FP(host_has_fma() ? native_vfnmadd213ss(a, b, c, GUEST_MXCSR)
-                          : soft_fma_flags(a, b, c, true, false, FMT32, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  c = f32_daz_bits(c, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  float fc;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  memcpy(&fc, &c, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fmaf(-fa, fb, fc), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_fnmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(host_has_fma() ? native_vfnmadd213ss(a, b, c, GUEST_MXCSR)
+                            : soft_fma_flags(a, b, c, true, false, FMT32, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    c = f32_daz_bits(c, mxcsr_state.mxcsr);
+    float fa;
+    float fb;
+    float fc;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    memcpy(&fc, &c, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(fmaf(-fa, fb, fc), mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_fnmsub(u64 a, u64 b, u64 c) {
-  RAISE_FP(host_has_fma() ? native_vfnmsub213ss(a, b, c, GUEST_MXCSR)
-                          : soft_fma_flags(a, b, c, true, true, FMT32, GUEST_MXCSR));
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  c = f32_daz_bits(c, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  float fc;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  memcpy(&fc, &c, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fmaf(-fa, fb, -fc), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_fnmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(host_has_fma() ? native_vfnmsub213ss(a, b, c, GUEST_MXCSR)
+                            : soft_fma_flags(a, b, c, true, true, FMT32, GUEST_MXCSR));
+    a = f32_daz_bits(a, mxcsr_state.mxcsr);
+    b = f32_daz_bits(b, mxcsr_state.mxcsr);
+    c = f32_daz_bits(c, mxcsr_state.mxcsr);
+    float fa;
+    float fb;
+    float fc;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    memcpy(&fc, &c, 4);
+    SYNC_MXCSR_RC();
+    float fr = f32_ftz(fmaf(-fa, fb, -fc), mxcsr_state.mxcsr);
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_fmadd(u64 a, u64 b, u64 c) {
-  RAISE_FP(host_has_fma() ? native_vfmadd213sd(a, b, c, GUEST_MXCSR)
-                          : soft_fma_flags(a, b, c, false, false, FMT64, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  c = f64_daz_bits(c, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fma(fa, fb, fc), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_fmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(host_has_fma() ? native_vfmadd213sd(a, b, c, GUEST_MXCSR)
+                            : soft_fma_flags(a, b, c, false, false, FMT64, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    c = f64_daz_bits(c, mxcsr_state.mxcsr);
+    double fa;
+    double fb;
+    double fc;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    memcpy(&fc, &c, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(fma(fa, fb, fc), mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_fmsub(u64 a, u64 b, u64 c) {
-  RAISE_FP(host_has_fma() ? native_vfmsub213sd(a, b, c, GUEST_MXCSR)
-                          : soft_fma_flags(a, b, c, false, true, FMT64, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  c = f64_daz_bits(c, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fma(fa, fb, -fc), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_fmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(host_has_fma() ? native_vfmsub213sd(a, b, c, GUEST_MXCSR)
+                            : soft_fma_flags(a, b, c, false, true, FMT64, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    c = f64_daz_bits(c, mxcsr_state.mxcsr);
+    double fa;
+    double fb;
+    double fc;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    memcpy(&fc, &c, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(fma(fa, fb, -fc), mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_fnmadd(u64 a, u64 b, u64 c) {
-  RAISE_FP(host_has_fma() ? native_vfnmadd213sd(a, b, c, GUEST_MXCSR)
-                          : soft_fma_flags(a, b, c, true, false, FMT64, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  c = f64_daz_bits(c, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fma(-fa, fb, fc), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_fnmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(host_has_fma() ? native_vfnmadd213sd(a, b, c, GUEST_MXCSR)
+                            : soft_fma_flags(a, b, c, true, false, FMT64, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    c = f64_daz_bits(c, mxcsr_state.mxcsr);
+    double fa;
+    double fb;
+    double fc;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    memcpy(&fc, &c, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(fma(-fa, fb, fc), mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_fnmsub(u64 a, u64 b, u64 c) {
-  RAISE_FP(host_has_fma() ? native_vfnmsub213sd(a, b, c, GUEST_MXCSR)
-                          : soft_fma_flags(a, b, c, true, true, FMT64, GUEST_MXCSR));
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  c = f64_daz_bits(c, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fma(-fa, fb, -fc), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_f64_fnmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(host_has_fma() ? native_vfnmsub213sd(a, b, c, GUEST_MXCSR)
+                            : soft_fma_flags(a, b, c, true, true, FMT64, GUEST_MXCSR));
+    a = f64_daz_bits(a, mxcsr_state.mxcsr);
+    b = f64_daz_bits(b, mxcsr_state.mxcsr);
+    c = f64_daz_bits(c, mxcsr_state.mxcsr);
+    double fa;
+    double fb;
+    double fc;
+    memcpy(&fa, &a, 8);
+    memcpy(&fb, &b, 8);
+    memcpy(&fc, &c, 8);
+    SYNC_MXCSR_RC();
+    double fr = f64_ftz(fma(-fa, fb, -fc), mxcsr_state.mxcsr);
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // =========================================================================
@@ -1849,159 +2018,211 @@ u64 Model::z__f64_fnmsub(u64 a, u64 b, u64 c) {
 // Per SDM: always RNE, DAZ in, FTZ out, MXCSR not consulted.
 // =========================================================================
 
-u64 Model::z__vdpbf16ps_elem(u64 dst, u64 src1, u64 src2) {
-  // Extract BF16 pairs from dword operands
-  auto make_fp32 = [](u16 bf16) -> float {
-    u32 bits = (u32)bf16 << 16;
-    float f;
-    memcpy(&f, &bits, 4);
-    // DAZ: if denormal, flush to zero (preserve sign)
-    if ((bits & 0x7F800000) == 0 && (bits & 0x007FFFFF) != 0) {
-      bits &= 0x80000000;
+struct zfpr32 Model::z__fpe_vdpbf16ps_elem(uint64_t zmxcsr, u64 dst, u64 src1, u64 src2) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    // Extract BF16 pairs from dword operands
+    auto make_fp32 = [](u16 bf16) -> float {
+      u32 bits = (u32)bf16 << 16;
+      float f;
       memcpy(&f, &bits, 4);
+      // DAZ: if denormal, flush to zero (preserve sign)
+      if ((bits & 0x7F800000) == 0 && (bits & 0x007FFFFF) != 0) {
+        bits &= 0x80000000;
+        memcpy(&f, &bits, 4);
+      }
+      return f;
+    };
+
+    u16 s1_lo = (u16)(src1 & 0xFFFF);
+    u16 s1_hi = (u16)((src1 >> 16) & 0xFFFF);
+    u16 s2_lo = (u16)(src2 & 0xFFFF);
+    u16 s2_hi = (u16)((src2 >> 16) & 0xFFFF);
+
+    float fd;
+    memcpy(&fd, &dst, 4);
+    // DAZ on accumulator input
+    u32 dst_bits = (u32)dst;
+    if ((dst_bits & 0x7F800000) == 0 && (dst_bits & 0x007FFFFF) != 0) {
+      dst_bits &= 0x80000000;
+      memcpy(&fd, &dst_bits, 4);
     }
-    return f;
-  };
 
-  u16 s1_lo = (u16)(src1 & 0xFFFF);
-  u16 s1_hi = (u16)((src1 >> 16) & 0xFFFF);
-  u16 s2_lo = (u16)(src2 & 0xFFFF);
-  u16 s2_hi = (u16)((src2 >> 16) & 0xFFFF);
+    // Force RNE rounding
+    fesetround(FE_TONEAREST);
 
-  float fd;
-  memcpy(&fd, &dst, 4);
-  // DAZ on accumulator input
-  u32 dst_bits = (u32)dst;
-  if ((dst_bits & 0x7F800000) == 0 && (dst_bits & 0x007FFFFF) != 0) {
-    dst_bits &= 0x80000000;
-    memcpy(&fd, &dst_bits, 4);
-  }
+    // Two multiply-accumulates (not fused per SDM — separate mul + add)
+    float p_hi = make_fp32(s1_hi) * make_fp32(s2_hi);
+    float p_lo = make_fp32(s1_lo) * make_fp32(s2_lo);
+    float result = fd + p_hi + p_lo;
 
-  // Force RNE rounding
-  fesetround(FE_TONEAREST);
-
-  // Two multiply-accumulates (not fused per SDM — separate mul + add)
-  float p_hi = make_fp32(s1_hi) * make_fp32(s2_hi);
-  float p_lo = make_fp32(s1_lo) * make_fp32(s2_lo);
-  float result = fd + p_hi + p_lo;
-
-  // FTZ on result
-  u32 r;
-  memcpy(&r, &result, 4);
-  if ((r & 0x7F800000) == 0 && (r & 0x007FFFFF) != 0)
-    r &= 0x80000000;
-  return r;
+    // FTZ on result
+    u32 r;
+    memcpy(&r, &result, 4);
+    if ((r & 0x7F800000) == 0 && (r & 0x007FFFFF) != 0)
+      r &= 0x80000000;
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
 // =========================================================================
 // Unsigned integer ↔ float conversions
 // =========================================================================
 
-u64 Model::z__f32_to_uint32_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT32, true, 0, 4294967296.0L, GUEST_MXCSR));
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (std::isnan(fa) || fa < 0.0f || fa >= 4294967296.0f) return 0xFFFFFFFF;
-  return (u32)fa;
+struct zfpr32 Model::z__fpe_f32_to_uint32_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT32, true, 0, 4294967296.0L, GUEST_MXCSR));
+    float fa;
+    memcpy(&fa, &a, 4);
+    if (std::isnan(fa) || fa < 0.0f || fa >= 4294967296.0f) return 0xFFFFFFFF;
+    return (u32)fa;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_uint32(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT32, false, 0, 4294967296.0L, GUEST_MXCSR));
-  float fa;
-  memcpy(&fa, &a, 4);
-  SYNC_MXCSR_RC();
-  float rounded = rintf(fa);
-  if (std::isnan(rounded) || rounded < 0.0f || rounded >= 4294967296.0f) return 0xFFFFFFFF;
-  return (u32)rounded;
+struct zfpr32 Model::z__fpe_f32_to_uint32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT32, false, 0, 4294967296.0L, GUEST_MXCSR));
+    float fa;
+    memcpy(&fa, &a, 4);
+    SYNC_MXCSR_RC();
+    float rounded = rintf(fa);
+    if (std::isnan(rounded) || rounded < 0.0f || rounded >= 4294967296.0f) return 0xFFFFFFFF;
+    return (u32)rounded;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_uint64_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT32, true, 0, 18446744073709551616.0L, GUEST_MXCSR));
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (std::isnan(fa) || fa < 0.0f || fa >= 18446744073709551616.0f) return 0xFFFFFFFFFFFFFFFF;
-  return (u64)fa;
+struct zfpr64 Model::z__fpe_f32_to_uint64_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT32, true, 0, 18446744073709551616.0L, GUEST_MXCSR));
+    float fa;
+    memcpy(&fa, &a, 4);
+    if (std::isnan(fa) || fa < 0.0f || fa >= 18446744073709551616.0f) return 0xFFFFFFFFFFFFFFFF;
+    return (u64)fa;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_uint64(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT32, false, 0, 18446744073709551616.0L, GUEST_MXCSR));
-  float fa;
-  memcpy(&fa, &a, 4);
-  SYNC_MXCSR_RC();
-  float rounded = rintf(fa);
-  if (std::isnan(rounded) || rounded < 0.0f || rounded >= 18446744073709551616.0f) return 0xFFFFFFFFFFFFFFFF;
-  return (u64)rounded;
+struct zfpr64 Model::z__fpe_f32_to_uint64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT32, false, 0, 18446744073709551616.0L, GUEST_MXCSR));
+    float fa;
+    memcpy(&fa, &a, 4);
+    SYNC_MXCSR_RC();
+    float rounded = rintf(fa);
+    if (std::isnan(rounded) || rounded < 0.0f || rounded >= 18446744073709551616.0f) return 0xFFFFFFFFFFFFFFFF;
+    return (u64)rounded;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_uint32_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT64, true, 0, 4294967296.0L, GUEST_MXCSR));
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (std::isnan(fa) || fa < 0.0 || fa >= 4294967296.0) return 0xFFFFFFFF;
-  return (u32)fa;
+struct zfpr32 Model::z__fpe_f64_to_uint32_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT64, true, 0, 4294967296.0L, GUEST_MXCSR));
+    double fa;
+    memcpy(&fa, &a, 8);
+    if (std::isnan(fa) || fa < 0.0 || fa >= 4294967296.0) return 0xFFFFFFFF;
+    return (u32)fa;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_uint32(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT64, false, 0, 4294967296.0L, GUEST_MXCSR));
-  double fa;
-  memcpy(&fa, &a, 8);
-  SYNC_MXCSR_RC();
-  double rounded = rint(fa);
-  if (std::isnan(rounded) || rounded < 0.0 || rounded >= 4294967296.0) return 0xFFFFFFFF;
-  return (u32)rounded;
+struct zfpr32 Model::z__fpe_f64_to_uint32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT64, false, 0, 4294967296.0L, GUEST_MXCSR));
+    double fa;
+    memcpy(&fa, &a, 8);
+    SYNC_MXCSR_RC();
+    double rounded = rint(fa);
+    if (std::isnan(rounded) || rounded < 0.0 || rounded >= 4294967296.0) return 0xFFFFFFFF;
+    return (u32)rounded;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_uint64_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT64, true, 0, 18446744073709551616.0L, GUEST_MXCSR));
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (std::isnan(fa) || fa < 0.0 || fa >= 18446744073709551616.0) return 0xFFFFFFFFFFFFFFFF;
-  return (u64)fa;
+struct zfpr64 Model::z__fpe_f64_to_uint64_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT64, true, 0, 18446744073709551616.0L, GUEST_MXCSR));
+    double fa;
+    memcpy(&fa, &a, 8);
+    if (std::isnan(fa) || fa < 0.0 || fa >= 18446744073709551616.0) return 0xFFFFFFFFFFFFFFFF;
+    return (u64)fa;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_to_uint64(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT64, false, 0, 18446744073709551616.0L, GUEST_MXCSR));
-  double fa;
-  memcpy(&fa, &a, 8);
-  SYNC_MXCSR_RC();
-  double rounded = rint(fa);
-  if (std::isnan(rounded) || rounded < 0.0 || rounded >= 18446744073709551616.0) return 0xFFFFFFFFFFFFFFFF;
-  return (u64)rounded;
+struct zfpr64 Model::z__fpe_f64_to_uint64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT64, false, 0, 18446744073709551616.0L, GUEST_MXCSR));
+    double fa;
+    memcpy(&fa, &a, 8);
+    SYNC_MXCSR_RC();
+    double rounded = rint(fa);
+    if (std::isnan(rounded) || rounded < 0.0 || rounded >= 18446744073709551616.0) return 0xFFFFFFFFFFFFFFFF;
+    return (u64)rounded;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__uint32_to_f32(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(u32)a, FMT32, GUEST_MXCSR));
-  SYNC_MXCSR_RC();
-  float fr = (float)(u32)a;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_uint32_to_f32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(u32)a, FMT32, GUEST_MXCSR));
+    SYNC_MXCSR_RC();
+    float fr = (float)(u32)a;
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__uint64_to_f32(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(u64)a, FMT32, GUEST_MXCSR));
-  SYNC_MXCSR_RC();
-  float fr = (float)(u64)a;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+struct zfpr32 Model::z__fpe_uint64_to_f32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(u64)a, FMT32, GUEST_MXCSR));
+    SYNC_MXCSR_RC();
+    float fr = (float)(u64)a;
+    u32 r;
+    memcpy(&r, &fr, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__uint32_to_f64(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(u32)a, FMT64, GUEST_MXCSR));
-  double fr = (double)(u32)a;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_uint32_to_f64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(u32)a, FMT64, GUEST_MXCSR));
+    double fr = (double)(u32)a;
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__uint64_to_f64(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(u64)a, FMT64, GUEST_MXCSR));
-  SYNC_MXCSR_RC();
-  double fr = (double)(u64)a;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+struct zfpr64 Model::z__fpe_uint64_to_f64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(u64)a, FMT64, GUEST_MXCSR));
+    SYNC_MXCSR_RC();
+    double fr = (double)(u64)a;
+    u64 r;
+    memcpy(&r, &fr, 8);
+    return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // =========================================================================
@@ -2009,300 +2230,380 @@ u64 Model::z__uint64_to_f64(u64 a) {
 // =========================================================================
 
 // VSCALEF: result = src1 * 2^(floor(src2))
-u64 Model::z__f32_scalef(u64 a, u64 b) {
-  RAISE_FP(scalef_flags(a, b, FMT32, GUEST_MXCSR));
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  float result = fa * powf(2.0f, floorf(fb));
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_scalef(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(scalef_flags(a, b, FMT32, GUEST_MXCSR));
+    float fa;
+    float fb;
+    memcpy(&fa, &a, 4);
+    memcpy(&fb, &b, 4);
+    float result = fa * powf(2.0f, floorf(fb));
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_scalef(u64 a, u64 b) {
-  RAISE_FP(scalef_flags(a, b, FMT64, GUEST_MXCSR));
-  double da;
-  double db;
-  memcpy(&da, &a, 8);
-  memcpy(&db, &b, 8);
-  double result = da * pow(2.0, floor(db));
-  memcpy(&a, &result, 8);
-  return a;
+struct zfpr64 Model::z__fpe_f64_scalef(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(scalef_flags(a, b, FMT64, GUEST_MXCSR));
+    double da;
+    double db;
+    memcpy(&da, &a, 8);
+    memcpy(&db, &b, 8);
+    double result = da * pow(2.0, floor(db));
+    memcpy(&a, &result, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VGETEXP: extract unbiased exponent as FP value
-u64 Model::z__f32_getexp(u64 a) {
-  {
-    u32 flags = 0;
-    fp_operand_flags({a}, FMT32, GUEST_MXCSR, &flags);
-    RAISE_FP(flags);
-  }
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (fa == 0.0f || fa == -0.0f) {
-    float r = -INFINITY;
-    u32 rr;
-    memcpy(&rr, &r, 4);
-    return rr;
-  }
-  if (std::isinf(fa)) {
-    float r = INFINITY;
-    u32 rr;
-    memcpy(&rr, &r, 4);
-    return rr;
-  }
-  if (std::isnan(fa)) {
-    u32 rr;
-    memcpy(&rr, &fa, 4);
-    return rr;
-  }
-  int exp;
-  frexpf(fabsf(fa), &exp);
-  float result = (float)(exp - 1);  // frexp returns [0.5, 1.0) so exp is biased by 1
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_getexp(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    {
+      u32 flags = 0;
+      fp_operand_flags({a}, FMT32, GUEST_MXCSR, &flags);
+      RAISE_FP(flags);
+    }
+    float fa;
+    memcpy(&fa, &a, 4);
+    if (fa == 0.0f || fa == -0.0f) {
+      float r = -INFINITY;
+      u32 rr;
+      memcpy(&rr, &r, 4);
+      return rr;
+    }
+    if (std::isinf(fa)) {
+      float r = INFINITY;
+      u32 rr;
+      memcpy(&rr, &r, 4);
+      return rr;
+    }
+    if (std::isnan(fa)) {
+      u32 rr;
+      memcpy(&rr, &fa, 4);
+      return rr;
+    }
+    int exp;
+    frexpf(fabsf(fa), &exp);
+    float result = (float)(exp - 1);  // frexp returns [0.5, 1.0) so exp is biased by 1
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_getexp(u64 a) {
-  {
-    u32 flags = 0;
-    fp_operand_flags({a}, FMT64, GUEST_MXCSR, &flags);
-    RAISE_FP(flags);
-  }
-  double da;
-  memcpy(&da, &a, 8);
-  if (da == 0.0 || da == -0.0) {
-    double r = -INFINITY;
-    memcpy(&a, &r, 8);
+struct zfpr64 Model::z__fpe_f64_getexp(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    {
+      u32 flags = 0;
+      fp_operand_flags({a}, FMT64, GUEST_MXCSR, &flags);
+      RAISE_FP(flags);
+    }
+    double da;
+    memcpy(&da, &a, 8);
+    if (da == 0.0 || da == -0.0) {
+      double r = -INFINITY;
+      memcpy(&a, &r, 8);
+      return a;
+    }
+    if (std::isinf(da)) {
+      double r = INFINITY;
+      memcpy(&a, &r, 8);
+      return a;
+    }
+    if (std::isnan(da))
+      return a;  // NaN passthrough
+    int exp;
+    frexp(fabs(da), &exp);
+    double result = (double)(exp - 1);
+    memcpy(&a, &result, 8);
     return a;
-  }
-  if (std::isinf(da)) {
-    double r = INFINITY;
-    memcpy(&a, &r, 8);
-    return a;
-  }
-  if (std::isnan(da))
-    return a;  // NaN passthrough
-  int exp;
-  frexp(fabs(da), &exp);
-  double result = (double)(exp - 1);
-  memcpy(&a, &result, 8);
-  return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VRCP14: approximate reciprocal (host FPU gives better than 14-bit precision)
-u64 Model::z__f32_rcp14(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = 1.0f / fa;
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_rcp14(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    float fa;
+    memcpy(&fa, &a, 4);
+    float result = 1.0f / fa;
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_rcp14(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = 1.0 / da;
-  memcpy(&a, &result, 8);
-  return a;
+struct zfpr64 Model::z__fpe_f64_rcp14(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    double da;
+    memcpy(&da, &a, 8);
+    double result = 1.0 / da;
+    memcpy(&a, &result, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VRSQRT14: approximate reciprocal square root
-u64 Model::z__f32_rsqrt14(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = 1.0f / sqrtf(fa);
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_rsqrt14(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    float fa;
+    memcpy(&fa, &a, 4);
+    float result = 1.0f / sqrtf(fa);
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_rsqrt14(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = 1.0 / sqrt(da);
-  memcpy(&a, &result, 8);
-  return a;
+struct zfpr64 Model::z__fpe_f64_rsqrt14(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    double da;
+    memcpy(&da, &a, 8);
+    double result = 1.0 / sqrt(da);
+    memcpy(&a, &result, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VRCP28: approximate reciprocal (28-bit precision, same as host FPU)
-u64 Model::z__f32_rcp28(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = 1.0f / fa;
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_rcp28(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    float fa;
+    memcpy(&fa, &a, 4);
+    float result = 1.0f / fa;
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_rcp28(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = 1.0 / da;
-  memcpy(&a, &result, 8);
-  return a;
+struct zfpr64 Model::z__fpe_f64_rcp28(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    double da;
+    memcpy(&da, &a, 8);
+    double result = 1.0 / da;
+    memcpy(&a, &result, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VRSQRT28: approximate reciprocal square root (28-bit precision)
-u64 Model::z__f32_rsqrt28(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = 1.0f / sqrtf(fa);
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_rsqrt28(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    float fa;
+    memcpy(&fa, &a, 4);
+    float result = 1.0f / sqrtf(fa);
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_rsqrt28(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = 1.0 / sqrt(da);
-  memcpy(&a, &result, 8);
-  return a;
+struct zfpr64 Model::z__fpe_f64_rsqrt28(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    double da;
+    memcpy(&da, &a, 8);
+    double result = 1.0 / sqrt(da);
+    memcpy(&a, &result, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VEXP2: approximate 2^x
-u64 Model::z__f32_exp2(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = exp2f(fa);
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_exp2(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    float fa;
+    memcpy(&fa, &a, 4);
+    float result = exp2f(fa);
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_exp2(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = exp2(da);
-  memcpy(&a, &result, 8);
-  return a;
+struct zfpr64 Model::z__fpe_f64_exp2(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    double da;
+    memcpy(&da, &a, 8);
+    double result = exp2(da);
+    memcpy(&a, &result, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VRNDSCALE: round to 2^-imm8[7:4] (see round_scaled for the imm8 layout)
-u64 Model::z__f32_rndscale(u64 a, u64 imm) {
-  RAISE_FP(round_flags(a, imm, FMT32, GUEST_MXCSR));
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = round_scaled(fa, imm, mxcsr_state.mxcsr, 24);
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_rndscale(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(round_flags(a, imm, FMT32, GUEST_MXCSR));
+    float fa;
+    memcpy(&fa, &a, 4);
+    float result = round_scaled(fa, imm, mxcsr_state.mxcsr, 24);
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_rndscale(u64 a, u64 imm) {
-  RAISE_FP(round_flags(a, imm, FMT64, GUEST_MXCSR));
-  double da;
-  memcpy(&da, &a, 8);
-  double result = round_scaled(da, imm, mxcsr_state.mxcsr, 53);
-  memcpy(&a, &result, 8);
-  return a;
+struct zfpr64 Model::z__fpe_f64_rndscale(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(round_flags(a, imm, FMT64, GUEST_MXCSR));
+    double da;
+    memcpy(&da, &a, 8);
+    double result = round_scaled(da, imm, mxcsr_state.mxcsr, 53);
+    memcpy(&a, &result, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VGETMANT: extract normalized mantissa
 // imm8[1:0] = normalization interval: 0=[1,2), 1=[1/2,2), 2=[1/2,1), 3=[3/4,3/2)
 // imm8[3:2] = sign control: sc[0]=0 preserve src sign, sc[0]=1 force positive
-u64 Model::z__f32_getmant(u64 a, u64 imm) {
-  RAISE_FP(getmant_flags(a, imm, FMT32, GUEST_MXCSR));
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (std::isnan(fa) || std::isinf(fa) || fa == 0.0f) {
-    // Simplified: return input for special cases
-    u32 r;
-    memcpy(&r, &fa, 4);
-    return r;
-  }
-  int exp;
-  float mantissa = frexpf(fabsf(fa), &exp);
-  // frexp returns [0.5, 1.0), we want [1.0, 2.0) for interval=0 (default)
-  int interval = imm & 3;
-  // Adjust for normalization interval
-  // interval=0: [1,2) — multiply by 2
-  // interval=1: [1/2,2) — if odd exponent, keep [0.5,1); else multiply by 2
-  // interval=2: [1/2,1) — keep as-is
-  // interval=3: [3/4,3/2) — if mantissa MSB set, keep; else multiply by 2
-  if (interval == 0) {
-    mantissa *= 2.0f;
-  } else if (interval == 1) {
-    int unbiased = exp - 1;  // frexp exponent is 1-based
-    if ((unbiased & 1) == 0) mantissa *= 2.0f;
-  } else if (interval == 2) {
-    // Already [0.5, 1.0) from frexp — correct
-  } else {
-    // interval=3: [3/4, 3/2)
-    // If significand bit set (mantissa >= 0.5 in frexp), check position
-    if (mantissa >= 0.75f) {
-      // Already in [3/4, 3/2)
-    } else {
-      mantissa *= 2.0f;
+struct zfpr32 Model::z__fpe_f32_getmant(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(getmant_flags(a, imm, FMT32, GUEST_MXCSR));
+    float fa;
+    memcpy(&fa, &a, 4);
+    if (std::isnan(fa) || std::isinf(fa) || fa == 0.0f) {
+      // Simplified: return input for special cases
+      u32 r;
+      memcpy(&r, &fa, 4);
+      return r;
     }
-  }
-  // Sign control: imm8[3:2], sc[0] (bit 2 of imm) = 0: preserve, 1: force positive
-  int sc = (imm >> 2) & 3;
-  if (!(sc & 1) && fa < 0)
-    mantissa = -mantissa;
-  u32 r;
-  memcpy(&r, &mantissa, 4);
-  return r;
+    int exp;
+    float mantissa = frexpf(fabsf(fa), &exp);
+    // frexp returns [0.5, 1.0), we want [1.0, 2.0) for interval=0 (default)
+    int interval = imm & 3;
+    // Adjust for normalization interval
+    // interval=0: [1,2) — multiply by 2
+    // interval=1: [1/2,2) — if odd exponent, keep [0.5,1); else multiply by 2
+    // interval=2: [1/2,1) — keep as-is
+    // interval=3: [3/4,3/2) — if mantissa MSB set, keep; else multiply by 2
+    if (interval == 0) {
+      mantissa *= 2.0f;
+    } else if (interval == 1) {
+      int unbiased = exp - 1;  // frexp exponent is 1-based
+      if ((unbiased & 1) == 0) mantissa *= 2.0f;
+    } else if (interval == 2) {
+      // Already [0.5, 1.0) from frexp — correct
+    } else {
+      // interval=3: [3/4, 3/2)
+      // If significand bit set (mantissa >= 0.5 in frexp), check position
+      if (mantissa >= 0.75f) {
+        // Already in [3/4, 3/2)
+      } else {
+        mantissa *= 2.0f;
+      }
+    }
+    // Sign control: imm8[3:2], sc[0] (bit 2 of imm) = 0: preserve, 1: force positive
+    int sc = (imm >> 2) & 3;
+    if (!(sc & 1) && fa < 0)
+      mantissa = -mantissa;
+    u32 r;
+    memcpy(&r, &mantissa, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_getmant(u64 a, u64 imm) {
-  RAISE_FP(getmant_flags(a, imm, FMT64, GUEST_MXCSR));
-  double da;
-  memcpy(&da, &a, 8);
-  if (std::isnan(da) || std::isinf(da) || da == 0.0)
-    return a;
-  int exp;
-  double mantissa = frexp(fabs(da), &exp);
-  int interval = imm & 3;
-  if (interval == 0) {
-    mantissa *= 2.0;
-  } else if (interval == 1) {
-    int unbiased = exp - 1;
-    if ((unbiased & 1) == 0) mantissa *= 2.0;
-  } else if (interval == 2) {
-    // Already [0.5, 1.0) from frexp
-  } else {
-    if (mantissa >= 0.75) {
-      // Already in [3/4, 3/2)
-    } else {
+struct zfpr64 Model::z__fpe_f64_getmant(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(getmant_flags(a, imm, FMT64, GUEST_MXCSR));
+    double da;
+    memcpy(&da, &a, 8);
+    if (std::isnan(da) || std::isinf(da) || da == 0.0)
+      return a;
+    int exp;
+    double mantissa = frexp(fabs(da), &exp);
+    int interval = imm & 3;
+    if (interval == 0) {
       mantissa *= 2.0;
+    } else if (interval == 1) {
+      int unbiased = exp - 1;
+      if ((unbiased & 1) == 0) mantissa *= 2.0;
+    } else if (interval == 2) {
+      // Already [0.5, 1.0) from frexp
+    } else {
+      if (mantissa >= 0.75) {
+        // Already in [3/4, 3/2)
+      } else {
+        mantissa *= 2.0;
+      }
     }
-  }
-  int sc = (imm >> 2) & 3;
-  if (!(sc & 1) && da < 0)
-    mantissa = -mantissa;
-  memcpy(&a, &mantissa, 8);
-  return a;
+    int sc = (imm >> 2) & 3;
+    if (!(sc & 1) && da < 0)
+      mantissa = -mantissa;
+    memcpy(&a, &mantissa, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VREDUCE: reduce = src - round(src) * 2^(-M)
 // Simplified: return src - rndscale(src, imm)
-u64 Model::z__f32_reduce(u64 a, u64 imm) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  u64 rounded = z__f32_rndscale(a, imm);
-  float fr;
-  memcpy(&fr, &rounded, 4);
-  float result = fa - fr;
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+struct zfpr32 Model::z__fpe_f32_reduce(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    float fa;
+    memcpy(&fa, &a, 4);
+    u64 rounded = z__f32_rndscale(a, imm);
+    float fr;
+    memcpy(&fr, &rounded, 4);
+    float result = fa - fr;
+    u32 r;
+    memcpy(&r, &result, 4);
+    return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f64_reduce(u64 a, u64 imm) {
-  double da;
-  memcpy(&da, &a, 8);
-  u64 rounded = z__f64_rndscale(a, imm);
-  double dr;
-  memcpy(&dr, &rounded, 8);
-  double result = da - dr;
-  memcpy(&a, &result, 8);
-  return a;
+struct zfpr64 Model::z__fpe_f64_reduce(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    double da;
+    memcpy(&da, &a, 8);
+    u64 rounded = z__f64_rndscale(a, imm);
+    double dr;
+    memcpy(&dr, &rounded, 8);
+    double result = da - dr;
+    memcpy(&a, &result, 8);
+    return a;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // VFIXUPIMM: fix up special FP values based on lookup table
@@ -2351,9 +2652,13 @@ static u32 fixupimm_sp_response(u32 dst, u32 src1, u32 tbl, u8 imm) {
   }
 }
 
-u64 Model::z__f32_fixupimm(u64 dst, u64 src1, u64 src2, u64 imm) {
-  RAISE_FP(fixupimm_flags(src1, imm, FMT32));
-  return fixupimm_sp_response((u32)dst, (u32)src1, (u32)src2, (u8)imm);
+struct zfpr32 Model::z__fpe_f32_fixupimm(uint64_t zmxcsr, u64 dst, u64 src1, u64 src2, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fixupimm_flags(src1, imm, FMT32));
+    return fixupimm_sp_response((u32)dst, (u32)src1, (u32)src2, (u8)imm);
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
 static u64 fixupimm_dp_response(u64 dst, u64 src1, u64 tbl, u8 imm) {
@@ -2399,9 +2704,13 @@ static u64 fixupimm_dp_response(u64 dst, u64 src1, u64 tbl, u8 imm) {
   }
 }
 
-u64 Model::z__f64_fixupimm(u64 dst, u64 src1, u64 src2, u64 imm) {
-  RAISE_FP(fixupimm_flags(src1, imm, FMT64));
-  return fixupimm_dp_response(dst, src1, src2, (u8)imm);
+struct zfpr64 Model::z__fpe_f64_fixupimm(uint64_t zmxcsr, u64 dst, u64 src1, u64 src2, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fixupimm_flags(src1, imm, FMT64));
+    return fixupimm_dp_response(dst, src1, src2, (u8)imm);
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
 // =========================================================================
@@ -2463,192 +2772,261 @@ static inline u16 f16_arith(u64 a_bits, u64 b_bits, u32 mxcsr,
   return r;
 }
 
-u64 Model::z__f16_add(u64 a, u64 b) {
-  RAISE_FP(soft_arith_flags(SoftOp::Add, a, b, FMT16, GUEST_MXCSR));
-  u64 nr;
-  if (f16_nan_prop(a, b, &nr)) return nr;
-  return f16_arith(a, b, mxcsr_state.mxcsr,
-                   [](float a, float b) { return a + b; });
+struct zfpr16 Model::z__fpe_f16_add(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_arith_flags(SoftOp::Add, a, b, FMT16, GUEST_MXCSR));
+    u64 nr;
+    if (f16_nan_prop(a, b, &nr)) return nr;
+    return f16_arith(a, b, mxcsr_state.mxcsr,
+                     [](float a, float b) { return a + b; });
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_sub(u64 a, u64 b) {
-  RAISE_FP(soft_arith_flags(SoftOp::Sub, a, b, FMT16, GUEST_MXCSR));
-  u64 nr;
-  if (f16_nan_prop(a, b, &nr)) return nr;
-  return f16_arith(a, b, mxcsr_state.mxcsr,
-                   [](float a, float b) { return a - b; });
+struct zfpr16 Model::z__fpe_f16_sub(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_arith_flags(SoftOp::Sub, a, b, FMT16, GUEST_MXCSR));
+    u64 nr;
+    if (f16_nan_prop(a, b, &nr)) return nr;
+    return f16_arith(a, b, mxcsr_state.mxcsr,
+                     [](float a, float b) { return a - b; });
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_mul(u64 a, u64 b) {
-  RAISE_FP(soft_arith_flags(SoftOp::Mul, a, b, FMT16, GUEST_MXCSR));
-  u64 nr;
-  if (f16_nan_prop(a, b, &nr)) return nr;
-  return f16_arith(a, b, mxcsr_state.mxcsr,
-                   [](float a, float b) { return a * b; });
+struct zfpr16 Model::z__fpe_f16_mul(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_arith_flags(SoftOp::Mul, a, b, FMT16, GUEST_MXCSR));
+    u64 nr;
+    if (f16_nan_prop(a, b, &nr)) return nr;
+    return f16_arith(a, b, mxcsr_state.mxcsr,
+                     [](float a, float b) { return a * b; });
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_div(u64 a, u64 b) {
-  RAISE_FP(soft_arith_flags(SoftOp::Div, a, b, FMT16, GUEST_MXCSR));
-  u64 nr;
-  if (f16_nan_prop(a, b, &nr)) return nr;
-  return f16_arith(a, b, mxcsr_state.mxcsr,
-                   [](float a, float b) { return a / b; });
+struct zfpr16 Model::z__fpe_f16_div(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_arith_flags(SoftOp::Div, a, b, FMT16, GUEST_MXCSR));
+    u64 nr;
+    if (f16_nan_prop(a, b, &nr)) return nr;
+    return f16_arith(a, b, mxcsr_state.mxcsr,
+                     [](float a, float b) { return a / b; });
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_sqrt(u64 a) {
-  RAISE_FP(soft_arith_flags(SoftOp::Sqrt, a, 0, FMT16, GUEST_MXCSR));
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  _Float16 ha;
-  u16 ua = (u16)a;
-  memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  SYNC_MXCSR_RC();
-  float fr = sqrtf(fa);
-  _Float16 hr = (_Float16)fr;
-  hr = f16_ftz(hr, mxcsr_state.mxcsr);
-  u16 r;
-  memcpy(&r, &hr, 2);
-  return r;
+struct zfpr16 Model::z__fpe_f16_sqrt(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_arith_flags(SoftOp::Sqrt, a, 0, FMT16, GUEST_MXCSR));
+    a = f16_daz_bits(a, mxcsr_state.mxcsr);
+    _Float16 ha;
+    u16 ua = (u16)a;
+    memcpy(&ha, &ua, 2);
+    float fa = (float)ha;
+    SYNC_MXCSR_RC();
+    float fr = sqrtf(fa);
+    _Float16 hr = (_Float16)fr;
+    hr = f16_ftz(hr, mxcsr_state.mxcsr);
+    u16 r;
+    memcpy(&r, &hr, 2);
+    return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_min(u64 a, u64 b) {
-  RAISE_FP(minmax_flags(a, b, FMT16, GUEST_MXCSR));
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  u16 ua = (u16)a, ub = (u16)b;
-  _Float16 ha, hb;
-  memcpy(&ha, &ua, 2);
-  memcpy(&hb, &ub, 2);
-  float fa = (float)ha, fb = (float)hb;
-  // MINPH: if either is NaN, return src2 (b); if both zero, return src2
-  if (__builtin_isnan(fa)) { return b; }
-  if (__builtin_isnan(fb)) { return a; }
-  if (fa == 0.0f && fb == 0.0f) { return b; }
-  _Float16 hr = fa < fb ? ha : hb;
-  u16 r;
-  memcpy(&r, &hr, 2);
-  return r;
+struct zfpr16 Model::z__fpe_f16_min(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(minmax_flags(a, b, FMT16, GUEST_MXCSR));
+    a = f16_daz_bits(a, mxcsr_state.mxcsr);
+    b = f16_daz_bits(b, mxcsr_state.mxcsr);
+    u16 ua = (u16)a, ub = (u16)b;
+    _Float16 ha, hb;
+    memcpy(&ha, &ua, 2);
+    memcpy(&hb, &ub, 2);
+    float fa = (float)ha, fb = (float)hb;
+    // MINPH: if either is NaN, return src2 (b); if both zero, return src2
+    if (__builtin_isnan(fa)) { return b; }
+    if (__builtin_isnan(fb)) { return a; }
+    if (fa == 0.0f && fb == 0.0f) { return b; }
+    _Float16 hr = fa < fb ? ha : hb;
+    u16 r;
+    memcpy(&r, &hr, 2);
+    return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_max(u64 a, u64 b) {
-  RAISE_FP(minmax_flags(a, b, FMT16, GUEST_MXCSR));
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  u16 ua = (u16)a, ub = (u16)b;
-  _Float16 ha, hb;
-  memcpy(&ha, &ua, 2);
-  memcpy(&hb, &ub, 2);
-  float fa = (float)ha, fb = (float)hb;
-  if (__builtin_isnan(fa)) { return b; }
-  if (__builtin_isnan(fb)) { return a; }
-  if (fa == 0.0f && fb == 0.0f) { return b; }
-  _Float16 hr = fa > fb ? ha : hb;
-  u16 r;
-  memcpy(&r, &hr, 2);
-  return r;
+struct zfpr16 Model::z__fpe_f16_max(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(minmax_flags(a, b, FMT16, GUEST_MXCSR));
+    a = f16_daz_bits(a, mxcsr_state.mxcsr);
+    b = f16_daz_bits(b, mxcsr_state.mxcsr);
+    u16 ua = (u16)a, ub = (u16)b;
+    _Float16 ha, hb;
+    memcpy(&ha, &ua, 2);
+    memcpy(&hb, &ub, 2);
+    float fa = (float)ha, fb = (float)hb;
+    if (__builtin_isnan(fa)) { return b; }
+    if (__builtin_isnan(fb)) { return a; }
+    if (fa == 0.0f && fb == 0.0f) { return b; }
+    _Float16 hr = fa > fb ? ha : hb;
+    u16 r;
+    memcpy(&r, &hr, 2);
+    return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // FP16 FMA
-u64 Model::z__f16_fmadd(u64 a, u64 b, u64 c) {
-  RAISE_FP(soft_fma_flags(a, b, c, false, false, FMT16, GUEST_MXCSR));
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  c = f16_daz_bits(c, mxcsr_state.mxcsr);
-  _Float16 ha, hb, hc;
-  u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  SYNC_MXCSR_RC();
-  float fr = fmaf((float)ha, (float)hb, (float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_fmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_fma_flags(a, b, c, false, false, FMT16, GUEST_MXCSR));
+    a = f16_daz_bits(a, mxcsr_state.mxcsr);
+    b = f16_daz_bits(b, mxcsr_state.mxcsr);
+    c = f16_daz_bits(c, mxcsr_state.mxcsr);
+    _Float16 ha, hb, hc;
+    u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
+    memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
+    SYNC_MXCSR_RC();
+    float fr = fmaf((float)ha, (float)hb, (float)hc);
+    _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_fmsub(u64 a, u64 b, u64 c) {
-  RAISE_FP(soft_fma_flags(a, b, c, false, true, FMT16, GUEST_MXCSR));
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  c = f16_daz_bits(c, mxcsr_state.mxcsr);
-  _Float16 ha, hb, hc;
-  u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  SYNC_MXCSR_RC();
-  float fr = fmaf((float)ha, (float)hb, -(float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_fmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_fma_flags(a, b, c, false, true, FMT16, GUEST_MXCSR));
+    a = f16_daz_bits(a, mxcsr_state.mxcsr);
+    b = f16_daz_bits(b, mxcsr_state.mxcsr);
+    c = f16_daz_bits(c, mxcsr_state.mxcsr);
+    _Float16 ha, hb, hc;
+    u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
+    memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
+    SYNC_MXCSR_RC();
+    float fr = fmaf((float)ha, (float)hb, -(float)hc);
+    _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_fnmadd(u64 a, u64 b, u64 c) {
-  RAISE_FP(soft_fma_flags(a, b, c, true, false, FMT16, GUEST_MXCSR));
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  c = f16_daz_bits(c, mxcsr_state.mxcsr);
-  _Float16 ha, hb, hc;
-  u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  SYNC_MXCSR_RC();
-  float fr = fmaf(-(float)ha, (float)hb, (float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_fnmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_fma_flags(a, b, c, true, false, FMT16, GUEST_MXCSR));
+    a = f16_daz_bits(a, mxcsr_state.mxcsr);
+    b = f16_daz_bits(b, mxcsr_state.mxcsr);
+    c = f16_daz_bits(c, mxcsr_state.mxcsr);
+    _Float16 ha, hb, hc;
+    u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
+    memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
+    SYNC_MXCSR_RC();
+    float fr = fmaf(-(float)ha, (float)hb, (float)hc);
+    _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_fnmsub(u64 a, u64 b, u64 c) {
-  RAISE_FP(soft_fma_flags(a, b, c, true, true, FMT16, GUEST_MXCSR));
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  c = f16_daz_bits(c, mxcsr_state.mxcsr);
-  _Float16 ha, hb, hc;
-  u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  SYNC_MXCSR_RC();
-  float fr = fmaf(-(float)ha, (float)hb, -(float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_fnmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(soft_fma_flags(a, b, c, true, true, FMT16, GUEST_MXCSR));
+    a = f16_daz_bits(a, mxcsr_state.mxcsr);
+    b = f16_daz_bits(b, mxcsr_state.mxcsr);
+    c = f16_daz_bits(c, mxcsr_state.mxcsr);
+    _Float16 ha, hb, hc;
+    u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
+    memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
+    SYNC_MXCSR_RC();
+    float fr = fmaf(-(float)ha, (float)hb, -(float)hc);
+    _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_f64(u64 a) {
-  RAISE_FP(fp_convert_flags(a, FMT16, FMT64, GUEST_MXCSR, false));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  double d = (double)h; u64 r; memcpy(&r, &d, 8); return r;
+struct zfpr64 Model::z__fpe_f16_to_f64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_convert_flags(a, FMT16, FMT64, GUEST_MXCSR, false));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    double d = (double)h; u64 r; memcpy(&r, &d, 8); return r;
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__int32_to_f16(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(i32)a, FMT16, GUEST_MXCSR));
-  int32_t v; memcpy(&v, &a, 4);
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+struct zfpr16 Model::z__fpe_int32_to_f16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(i32)a, FMT16, GUEST_MXCSR));
+    int32_t v; memcpy(&v, &a, 4);
+    SYNC_MXCSR_RC();
+    _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__int64_to_f16(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(i64)a, FMT16, GUEST_MXCSR));
-  int64_t v; memcpy(&v, &a, 8);
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+struct zfpr16 Model::z__fpe_int64_to_f16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(i64)a, FMT16, GUEST_MXCSR));
+    int64_t v; memcpy(&v, &a, 8);
+    SYNC_MXCSR_RC();
+    _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // FP16 conversions
-u64 Model::z__f16_to_f32(u64 a) {
-  RAISE_FP(fp_convert_flags(a, FMT16, FMT32, GUEST_MXCSR, false));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h; u32 r; memcpy(&r, &f, 4); return r;
+struct zfpr32 Model::z__fpe_f16_to_f32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_convert_flags(a, FMT16, FMT32, GUEST_MXCSR, false));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    float f = (float)h; u32 r; memcpy(&r, &f, 4); return r;
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f32_to_f16(u64 a) {
-  RAISE_FP(fp_convert_flags(a, FMT32, FMT16, GUEST_MXCSR));
-  float f; memcpy(&f, &a, 4);
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)f; u16 r; memcpy(&r, &h, 2); return r;
+struct zfpr16 Model::z__fpe_f32_to_f16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_convert_flags(a, FMT32, FMT16, GUEST_MXCSR));
+    float f; memcpy(&f, &a, 4);
+    SYNC_MXCSR_RC();
+    _Float16 h = (_Float16)f; u16 r; memcpy(&r, &h, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__vcvtps2ph_flags(u64 a, u64 rc) {
+u64 Model::z__fpe_vcvtps2ph_flags(uint64_t zmxcsr, u64 a, u64 rc) {
+  mxcsr_state.mxcsr = (u32)zmxcsr;
   u32 guest = (GUEST_MXCSR & ~0xE000u) | (u32)(rc & 3) << 13;
   return fp_convert_flags(a, FMT32, FMT16, guest);
 }
 
-u64 Model::z__f64_to_f16(u64 a) {
-  RAISE_FP(fp_convert_flags(a, FMT64, FMT16, GUEST_MXCSR));
-  double d; memcpy(&d, &a, 8);
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)d; u16 r; memcpy(&r, &h, 2); return r;
+struct zfpr16 Model::z__fpe_f64_to_f16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_convert_flags(a, FMT64, FMT16, GUEST_MXCSR));
+    double d; memcpy(&d, &a, 8);
+    SYNC_MXCSR_RC();
+    _Float16 h = (_Float16)d; u16 r; memcpy(&r, &h, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // VCVT(T)SH2SI and the packed VCVT(T)PH2DQ/QQ: a result that exceeds the
@@ -2684,78 +3062,118 @@ static inline u64 f16_uint64_result(float rounded) {
   return (uint64_t)rounded;
 }
 
-u64 Model::z__f16_to_int32(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, false, -2147483648.0L, 2147483648.0L, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_int32_result(nearbyintf(f));
+struct zfpr32 Model::z__fpe_f16_to_int32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, false, -2147483648.0L, 2147483648.0L, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    SYNC_MXCSR_RC();
+    float f = (float)h;
+    return f16_int32_result(nearbyintf(f));
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_int64(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, false, -9223372036854775808.0L, 9223372036854775808.0L, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_int64_result(nearbyintf(f));
+struct zfpr64 Model::z__fpe_f16_to_int64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, false, -9223372036854775808.0L, 9223372036854775808.0L, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    SYNC_MXCSR_RC();
+    float f = (float)h;
+    return f16_int64_result(nearbyintf(f));
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_int32_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, true, -2147483648.0L, 2147483648.0L, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_int32_result(truncf(f));
+struct zfpr32 Model::z__fpe_f16_to_int32_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, true, -2147483648.0L, 2147483648.0L, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    float f = (float)h;
+    return f16_int32_result(truncf(f));
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_int64_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, true, -9223372036854775808.0L, 9223372036854775808.0L, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_int64_result(truncf(f));
+struct zfpr64 Model::z__fpe_f16_to_int64_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, true, -9223372036854775808.0L, 9223372036854775808.0L, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    float f = (float)h;
+    return f16_int64_result(truncf(f));
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_uint32(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, false, 0, 4294967296.0L, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_uint32_result(nearbyintf(f));
+struct zfpr32 Model::z__fpe_f16_to_uint32(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, false, 0, 4294967296.0L, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    SYNC_MXCSR_RC();
+    float f = (float)h;
+    return f16_uint32_result(nearbyintf(f));
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_uint64(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, false, 0, 18446744073709551616.0L, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_uint64_result(nearbyintf(f));
+struct zfpr64 Model::z__fpe_f16_to_uint64(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, false, 0, 18446744073709551616.0L, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    SYNC_MXCSR_RC();
+    float f = (float)h;
+    return f16_uint64_result(nearbyintf(f));
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_uint32_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, true, 0, 4294967296.0L, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_uint32_result(truncf(f));
+struct zfpr32 Model::z__fpe_f16_to_uint32_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, true, 0, 4294967296.0L, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    float f = (float)h;
+    return f16_uint32_result(truncf(f));
+  }();
+  return fp_leave<struct zfpr32>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_uint64_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, true, 0, 18446744073709551616.0L, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_uint64_result(truncf(f));
+struct zfpr64 Model::z__fpe_f16_to_uint64_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, true, 0, 18446744073709551616.0L, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    float f = (float)h;
+    return f16_uint64_result(truncf(f));
+  }();
+  return fp_leave<struct zfpr64>(mxcsr_state, zr_);
 }
 
-u64 Model::z__uint32_to_f16(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(u32)a, FMT16, GUEST_MXCSR));
-  uint32_t v = (uint32_t)a;
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+struct zfpr16 Model::z__fpe_uint32_to_f16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(u32)a, FMT16, GUEST_MXCSR));
+    uint32_t v = (uint32_t)a;
+    SYNC_MXCSR_RC();
+    _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__uint64_to_f16(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(u64)a, FMT16, GUEST_MXCSR));
-  uint64_t v = (uint64_t)a;
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+struct zfpr16 Model::z__fpe_uint64_to_f16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(u64)a, FMT16, GUEST_MXCSR));
+    uint64_t v = (uint64_t)a;
+    SYNC_MXCSR_RC();
+    _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // VCVTPH2W / VCVTTPH2W: a result that does not fit int16, or a NaN, gives
@@ -2767,26 +3185,38 @@ static inline u64 f16_int16_result(float rounded) {
   u16 ru; memcpy(&ru, &r, 2); return ru;
 }
 
-u64 Model::z__f16_to_int16(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, false, -32768, 32768, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_int16_result(nearbyintf(f));
+struct zfpr16 Model::z__fpe_f16_to_int16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, false, -32768, 32768, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    SYNC_MXCSR_RC();
+    float f = (float)h;
+    return f16_int16_result(nearbyintf(f));
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_int16_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, true, -32768, 32768, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_int16_result(truncf(f));
+struct zfpr16 Model::z__fpe_f16_to_int16_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, true, -32768, 32768, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    float f = (float)h;
+    return f16_int16_result(truncf(f));
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__int16_to_f16(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(int16_t)(u16)a, FMT16, GUEST_MXCSR));
-  int16_t v = (int16_t)(u16)a;
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+struct zfpr16 Model::z__fpe_int16_to_f16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(int16_t)(u16)a, FMT16, GUEST_MXCSR));
+    int16_t v = (int16_t)(u16)a;
+    SYNC_MXCSR_RC();
+    _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // VCVTPH2UW / VCVTTPH2UW: a result that does not fit uint16 (including a
@@ -2798,77 +3228,105 @@ static inline u64 f16_uint16_result(float rounded) {
   return (uint16_t)rounded;
 }
 
-u64 Model::z__f16_to_uint16(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, false, 0, 65536, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_uint16_result(nearbyintf(f));
+struct zfpr16 Model::z__fpe_f16_to_uint16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, false, 0, 65536, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    SYNC_MXCSR_RC();
+    float f = (float)h;
+    return f16_uint16_result(nearbyintf(f));
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_to_uint16_trunc(u64 a) {
-  RAISE_FP(fp_to_int_range_flags(a, FMT16, true, 0, 65536, GUEST_MXCSR));
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_uint16_result(truncf(f));
+struct zfpr16 Model::z__fpe_f16_to_uint16_trunc(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(fp_to_int_range_flags(a, FMT16, true, 0, 65536, GUEST_MXCSR));
+    _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
+    float f = (float)h;
+    return f16_uint16_result(truncf(f));
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__uint16_to_f16(u64 a) {
-  RAISE_FP(int_to_fp_flags((long double)(u16)a, FMT16, GUEST_MXCSR));
-  uint16_t v = (uint16_t)a;
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+struct zfpr16 Model::z__fpe_uint16_to_f16(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(int_to_fp_flags((long double)(u16)a, FMT16, GUEST_MXCSR));
+    uint16_t v = (uint16_t)a;
+    SYNC_MXCSR_RC();
+    _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // FP16 special operations
-u64 Model::z__f16_scalef(u64 a, u64 b) {
-  RAISE_FP(scalef_flags(a, b, FMT16, GUEST_MXCSR));
-  _Float16 ha, hb; u16 ua = (u16)a, ub = (u16)b;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2);
-  float fa = (float)ha, fb = (float)hb;
-  SYNC_MXCSR_RC();
-  // SDM VSCALEFPH: DEST := SRC1 * POW(2, Floor(SRC2)).
-  float fr = fa * exp2f(floorf(fb));
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_scalef(uint64_t zmxcsr, u64 a, u64 b) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(scalef_flags(a, b, FMT16, GUEST_MXCSR));
+    _Float16 ha, hb; u16 ua = (u16)a, ub = (u16)b;
+    memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2);
+    float fa = (float)ha, fb = (float)hb;
+    SYNC_MXCSR_RC();
+    // SDM VSCALEFPH: DEST := SRC1 * POW(2, Floor(SRC2)).
+    float fr = fa * exp2f(floorf(fb));
+    _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_getexp(u64 a) {
-  {
-    u32 flags = 0;
-    fp_operand_flags({a}, FMT16, GUEST_MXCSR, &flags);
-    RAISE_FP(flags);
-  }
-  u16 ua = (u16)a;
-  _Float16 ha; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  if (__builtin_isnan(fa) || __builtin_isinf(fa)) {
-    u16 r;
-    if (__builtin_isnan(fa)) r = ua | 0x0200;  // QNaN
-    else { r = 0x7C00; }  // +Inf
-    return r;
-  }
-  if (fa == 0.0f) return ua & 0x8000 ? 0xFC00 : 0xFC00;  // -Inf
-  int exp;
-  frexpf(fa, &exp);
-  _Float16 hr = (_Float16)(exp - 1);
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_getexp(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    {
+      u32 flags = 0;
+      fp_operand_flags({a}, FMT16, GUEST_MXCSR, &flags);
+      RAISE_FP(flags);
+    }
+    u16 ua = (u16)a;
+    _Float16 ha; memcpy(&ha, &ua, 2);
+    float fa = (float)ha;
+    if (__builtin_isnan(fa) || __builtin_isinf(fa)) {
+      u16 r;
+      if (__builtin_isnan(fa)) r = ua | 0x0200;  // QNaN
+      else { r = 0x7C00; }  // +Inf
+      return r;
+    }
+    if (fa == 0.0f) return ua & 0x8000 ? 0xFC00 : 0xFC00;  // -Inf
+    int exp;
+    frexpf(fa, &exp);
+    _Float16 hr = (_Float16)(exp - 1);
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_rcp(u64 a) {
-  _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  float fr = 1.0f / fa;
-  _Float16 hr = (_Float16)fr;
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_rcp(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
+    float fa = (float)ha;
+    float fr = 1.0f / fa;
+    _Float16 hr = (_Float16)fr;
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
-u64 Model::z__f16_rsqrt(u64 a) {
-  _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  float fr = 1.0f / sqrtf(fa);
-  _Float16 hr = (_Float16)fr;
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_rsqrt(uint64_t zmxcsr, u64 a) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
+    float fa = (float)ha;
+    float fr = 1.0f / sqrtf(fa);
+    _Float16 hr = (_Float16)fr;
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // VRNDSCALEPH imm8 (SDM Vol. 2C, round_fp16_to_integer): imm8[7:4] is the
@@ -2893,13 +3351,17 @@ static inline float f16_round_scaled(float fa, u64 imm, u32 mxcsr) {
   return fr;
 }
 
-u64 Model::z__f16_rndscale(u64 a, u64 imm) {
-  RAISE_FP(round_flags(a, imm, FMT16, GUEST_MXCSR));
-  _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  float fr = f16_round_scaled(fa, imm, mxcsr_state.mxcsr);
-  _Float16 hr = (_Float16)fr;
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_rndscale(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(round_flags(a, imm, FMT16, GUEST_MXCSR));
+    _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
+    float fa = (float)ha;
+    float fr = f16_round_scaled(fa, imm, mxcsr_state.mxcsr);
+    _Float16 hr = (_Float16)fr;
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // VGETMANTPH, following the SDM's getmant_fp16 pseudocode (Vol. 2C):
@@ -2907,57 +3369,65 @@ u64 Model::z__f16_rndscale(u64 a, u64 imm) {
 // source with sign_control[1] set gives QNaN_Indefinite; the exponent is
 // then set to the bias, or to bias-1 by the normalization interval
 // (01: odd unbiased exponent, 10: always, 11: fraction MSB set).
-u64 Model::z__f16_getmant(u64 a, u64 imm) {
-  RAISE_FP(getmant_flags(a, imm, FMT16, GUEST_MXCSR));
-  const int bias = 15;
-  u16 ua = (u16)a;
-  unsigned sign = (ua >> 15) & 1;
-  int exp = (ua >> 10) & 0x1F;
-  unsigned frac = ua & 0x3FF;
-  unsigned sign_control = (unsigned)((imm >> 2) & 3);
-  unsigned interval = (unsigned)(imm & 3);
-  unsigned dst_sign = (sign_control & 1) ? 0 : sign;
-  bool zero_operand = (exp == 0) && (frac == 0);
-  bool denorm_operand = (exp == 0) && (frac != 0);
-  bool inf_operand = (exp == 0x1F) && (frac == 0);
-  bool nan_operand = (exp == 0x1F) && (frac != 0);
-  if (nan_operand) return ua | 0x0200;  // QNaN(src)
-  if (zero_operand || inf_operand) return (u16)((dst_sign << 15) | (bias << 10));
-  if (sign && (sign_control & 2)) return 0xFE00;  // QNaN_Indefinite
-  if (denorm_operand) {
-    if (mxcsr_state.mxcsr & 0x40) {  // DAZ: treat as zero
-      frac = 0;
-    } else {
-      exp = 1;
-      while ((frac & 0x200) == 0) { frac <<= 1; exp--; }
-      frac = (frac << 1) & 0x3FF;  // drop the leading one into the implicit bit
-      exp--;
+struct zfpr16 Model::z__fpe_f16_getmant(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(getmant_flags(a, imm, FMT16, GUEST_MXCSR));
+    const int bias = 15;
+    u16 ua = (u16)a;
+    unsigned sign = (ua >> 15) & 1;
+    int exp = (ua >> 10) & 0x1F;
+    unsigned frac = ua & 0x3FF;
+    unsigned sign_control = (unsigned)((imm >> 2) & 3);
+    unsigned interval = (unsigned)(imm & 3);
+    unsigned dst_sign = (sign_control & 1) ? 0 : sign;
+    bool zero_operand = (exp == 0) && (frac == 0);
+    bool denorm_operand = (exp == 0) && (frac != 0);
+    bool inf_operand = (exp == 0x1F) && (frac == 0);
+    bool nan_operand = (exp == 0x1F) && (frac != 0);
+    if (nan_operand) return ua | 0x0200;  // QNaN(src)
+    if (zero_operand || inf_operand) return (u16)((dst_sign << 15) | (bias << 10));
+    if (sign && (sign_control & 2)) return 0xFE00;  // QNaN_Indefinite
+    if (denorm_operand) {
+      if (mxcsr_state.mxcsr & 0x40) {  // DAZ: treat as zero
+        frac = 0;
+      } else {
+        exp = 1;
+        while ((frac & 0x200) == 0) { frac <<= 1; exp--; }
+        frac = (frac << 1) & 0x3FF;  // drop the leading one into the implicit bit
+        exp--;
+      }
     }
-  }
-  int unbiased = exp - bias;
-  bool odd_exp = (unbiased & 1) != 0;
-  bool msb = (frac & 0x200) != 0;
-  int dst_exp;
-  switch (interval) {
-  case 0: dst_exp = bias; break;
-  case 1: dst_exp = odd_exp ? bias - 1 : bias; break;
-  case 2: dst_exp = bias - 1; break;
-  default: dst_exp = msb ? bias - 1 : bias; break;
-  }
-  return (u16)((dst_sign << 15) | ((unsigned)dst_exp << 10) | frac);
+    int unbiased = exp - bias;
+    bool odd_exp = (unbiased & 1) != 0;
+    bool msb = (frac & 0x200) != 0;
+    int dst_exp;
+    switch (interval) {
+    case 0: dst_exp = bias; break;
+    case 1: dst_exp = odd_exp ? bias - 1 : bias; break;
+    case 2: dst_exp = bias - 1; break;
+    default: dst_exp = msb ? bias - 1 : bias; break;
+    }
+    return (u16)((dst_sign << 15) | ((unsigned)dst_exp << 10) | frac);
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 // VREDUCEPH (SDM Vol. 2C): m := imm8[7:4], rc := imm8[1:0], rc_source :=
 // imm8[2]; DEST := src - round(2^m * src) / 2^m, the same imm8 layout as
 // VRNDSCALEPH.
-u64 Model::z__f16_reduce(u64 a, u64 imm) {
-  RAISE_FP(round_flags(a, imm, FMT16, GUEST_MXCSR));
-  _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  float rounded = f16_round_scaled(fa, imm, mxcsr_state.mxcsr);
-  float fr = fa - rounded;
-  _Float16 hr = (_Float16)fr;
-  u16 r; memcpy(&r, &hr, 2); return r;
+struct zfpr16 Model::z__fpe_f16_reduce(uint64_t zmxcsr, u64 a, u64 imm) {
+  fp_enter(mxcsr_state, zmxcsr);
+  u64 zr_ = [&]() -> u64 {
+    RAISE_FP(round_flags(a, imm, FMT16, GUEST_MXCSR));
+    _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
+    float fa = (float)ha;
+    float rounded = f16_round_scaled(fa, imm, mxcsr_state.mxcsr);
+    float fr = fa - rounded;
+    _Float16 hr = (_Float16)fr;
+    u16 r; memcpy(&r, &hr, 2); return r;
+  }();
+  return fp_leave<struct zfpr16>(mxcsr_state, zr_);
 }
 
 } // namespace x86
