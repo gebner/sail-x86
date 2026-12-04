@@ -520,7 +520,9 @@ function deliver_exception_inner(vec, err_code, kind) =
 //
 // If delivery itself faults, the fault is caught and re-entered through
 // this function, which applies the escalation rules before retrying.
-// Triple fault throws Fault(EXN_MC, 0) as an unrecoverable signal.
+// Triple fault throws Fault(EXN_MC, 0) as an unrecoverable signal; in VMX
+// non-root operation it is VM exit 2 instead (SDM Vol.3C §26.2), which
+// records no IDT-vectoring information (§28.2.4).
 // Nested delivery recurses with one unit of fuel less (a termination measure
 // for Lean); running out is a model failure, like the C emulator's stack.
 // (Flags rather than early returns: Sail's Lean backend mistypes a try in a
@@ -600,7 +602,10 @@ function deliver_exception_fuel(fuel, vec, err_code, kind) = {
       _ => {
         // Contributory or page fault during #DF → shutdown (triple fault)
         exception_depth = 0;
-        throw Fault(EXN_MC, 0x00000000)
+        if in_vmx_non_root then {
+          vectoring_info = zeros();
+          throw VMExit(VMEXIT_TRIPLE_FAULT, 0x0000000000000000)
+        } else throw Fault(EXN_MC, 0x00000000)
       },
     };
     false

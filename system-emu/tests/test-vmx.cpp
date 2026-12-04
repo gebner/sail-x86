@@ -1227,6 +1227,102 @@ TEST(exception_bitmap_exit) {
 }
 
 // =========================================================================
+// Test: a VM exit saves the guest's DR7 and sets DR7 to 400H (SDM §28.5.1)
+// =========================================================================
+TEST(vm_exit_resets_dr7) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x0F, 0xA2 };  // CPUID
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zguest_dr7 = 0x700;  // LE and GE: no breakpoint enabled
+  launch_guest(model);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0AU);  // CPUID
+  ASSERT_EQ(model.zvmcs.zguest_dr7, 0x700UL);
+  ASSERT_EQ(model.zDR7, 0x400UL);
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: a triple fault in the guest causes VM exit 2, with no IDT-vectoring
+// information (SDM §26.2, §28.2.4)
+// =========================================================================
+TEST(guest_triple_fault_exit) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x0F, 0x0B };  // UD2; the guest's IDT is empty
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+  ASSERT_TRUE(model.zin_vmx_non_root);
+  // Deliver the guest's #UD (system mode): #UD, #GP, #DF, then a triple fault.
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  model.zstep(UNIT);
+  ASSERT_TRUE(!model.zfault_pending);
+  ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x2U);  // triple fault
+  ASSERT_EQ(model.zvmcs.zexit_qualification, 0UL);
+  ASSERT_EQ(model.zvmcs.zidt_vectoring_info, 0U);
+  ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: VM entry delivers an injected event whatever the exception bitmap
+// says; an exception that the delivery raises is subject to it (SDM §27.6.1.2)
+// =========================================================================
+static constexpr u64 GUEST_IDT     = 0x206000;  // 4KB aligned
+static constexpr u64 GUEST_GDT     = 0x206800;  // same page as the IDT
+static constexpr u64 GUEST_HANDLER = 0x301000;
+
+TEST(injected_event_ignores_exception_bitmap) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x90 };  // NOP
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  // Guest GDT: selector 08H is a 64-bit code segment; guest IDT: vector 6
+  // is a 64-bit interrupt gate to GUEST_HANDLER through it.
+  model.phys_mem.write64(GUEST_GDT + 0x08, 0x00AF9B000000FFFFUL);
+  model.phys_mem.write64(GUEST_IDT + 6 * 16,
+                         (GUEST_HANDLER & 0xFFFF) | 0x08UL << 16 | 0x8E00UL << 32 | (GUEST_HANDLER >> 16) << 48);
+  model.zvmcs.zguest_gdtr_base = GUEST_GDT;
+  model.zvmcs.zguest_gdtr_limit = 0x17;
+  model.zvmcs.zguest_idtr_base = GUEST_IDT;
+  model.zvmcs.zguest_idtr_limit = 0xFFF;
+  model.zvmcs.zexception_bitmap = (1U << 6);          // intercept #UD
+  model.zvmcs.zentry_interruption_info = 0x80000306;  // inject #UD
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+  ASSERT_TRUE(model.zin_vmx_non_root);
+  ASSERT_EQ(model.zRIP, GUEST_HANDLER);
+  ASSERT_EQ(model.zvmcs.zentry_interruption_info, 0x00000306U);
+  model.model_fini();
+}
+
+TEST(injected_event_delivery_fault_exits) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x90 };  // NOP; the guest's IDT is empty
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zexception_bitmap = (1U << 13);         // intercept #GP
+  model.zvmcs.zentry_interruption_info = 0x80000306;  // inject #UD
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+  // Delivering the #UD raises #GP (no gate), which the bitmap intercepts.
+  ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0U);  // exception or NMI
+  ASSERT_EQ(model.zvmcs.zexit_interruption_info, 0x80000B0DU);
+  model.model_fini();
+}
+
+// =========================================================================
 // Test: VM entry checks the controls against the capability MSRs and the
 // host state (SDM Vol.3C §27.2)
 // =========================================================================
@@ -1633,6 +1729,10 @@ int main() {
   run_test_tpr_shadow_entry_checks();
   run_test_guest_cr_entry_failure();
   run_test_exception_bitmap_exit();
+  run_test_vm_exit_resets_dr7();
+  run_test_guest_triple_fault_exit();
+  run_test_injected_event_ignores_exception_bitmap();
+  run_test_injected_event_delivery_fault_exits();
   run_test_vmentry_control_and_host_checks();
   run_test_exception_bitmap_event_types();
   run_test_page_fault_exit_keeps_cr2();
