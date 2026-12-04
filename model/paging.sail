@@ -391,6 +391,17 @@ function phys_read(n, addr) = phys_read_acc(n, acc_implicit, addr)
 val phys_write : forall 'n, 'n > 0. (implicit('n), qword, bits('n)) -> unit
 function phys_write(n, addr, data) = phys_write_acc(n, acc_implicit, addr, data)
 
+// Implicit accesses to host-physical memory, which bypass EPT even in VMX
+// non-root operation: the VMX structures the VMCS points to, such as the
+// I/O and MSR bitmaps and the VM-exit MSR areas (SDM Vol.3C §25.6.4,
+// §25.6.9, §25.7.2; their addresses are physical addresses, not
+// guest-physical ones).
+val host_phys_read : forall 'n, 'n > 0. (implicit('n), qword) -> bits('n)
+function host_phys_read(n, addr) = mem_read_event(n, acc_implicit, a20_mask(addr))
+
+val host_phys_write : forall 'n, 'n > 0. (implicit('n), qword, bits('n)) -> unit
+function host_phys_write(n, addr, data) = mem_write_event(n, acc_implicit, a20_mask(addr), data)
+
 // Build a #PF error code from access type and fault cause.
 val mk_pf_error : (PTAccess, bool, bool) -> dword
 function mk_pf_error(access, present, reserved) = {

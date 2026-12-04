@@ -461,7 +461,7 @@ val check_vmentry_link_pointer : unit -> bool
 function check_vmentry_link_pointer() = {
   let link = vmcs.guest_vmcs_link_pointer;
   link == ones()
-  | (vmx_valid_region_addr(link) & phys_read(32, link) == VMCS_REVISION_ID)
+  | (vmx_valid_region_addr(link) & host_phys_read(32, link) == VMCS_REVISION_ID)
 }
 
 // Host-state checks (SDM Vol.3C §27.2.2-§27.2.4).
@@ -525,8 +525,8 @@ function vm_exit_msr_load() = {
   var msr_rem : dword = vmcs.exit_msr_load_count;
   while unsigned(msr_rem) > 0 do {
     let entry_addr : qword = vmcs.exit_msr_load_addr + msr_off;
-    let msr_idx : dword = phys_read(entry_addr);
-    let msr_val : qword = phys_read(entry_addr + 8);
+    let msr_idx : dword = host_phys_read(entry_addr);
+    let msr_val : qword = host_phys_read(entry_addr + 8);
     match msr_idx {
       // A value WRMSR would #GP on is a VMX abort (SDM §28.7), which the
       // model does not have; it leaves IA32_EFER as it is.
@@ -856,8 +856,8 @@ function vm_entry(is_launch) = {
     var msr_rem : dword = vmcs.entry_msr_load_count;
     while unsigned(msr_rem) > 0 & msr_fail == zeros() do {
       let entry_addr : qword = vmcs.entry_msr_load_addr + msr_off;
-      let msr_idx : dword = phys_read(entry_addr);
-      let msr_val : qword = phys_read(entry_addr + 8);
+      let msr_idx : dword = host_phys_read(entry_addr);
+      let msr_val : qword = host_phys_read(entry_addr + 8);
       msr_idx_n = msr_idx_n + 1;
       match msr_idx {
         0xC0000080 =>
@@ -945,7 +945,7 @@ function vm_exit_msr_store() = {
   var msr_rem : dword = vmcs.exit_msr_store_count;
   while unsigned(msr_rem) > 0 do {
     let entry_addr : qword = vmcs.exit_msr_store_addr + msr_off;
-    let msr_idx : dword = phys_read(entry_addr);
+    let msr_idx : dword = host_phys_read(entry_addr);
     let msr_val : qword = match msr_idx {
       0xC0000080 => EFER,
       0xC0000100 => SegCache[FS].seg_base,
@@ -953,7 +953,7 @@ function vm_exit_msr_store() = {
       0xC0000102 => KERNEL_GS_BASE,
       _ => msr_read(msr_idx),
     };
-    phys_write(64, entry_addr + 8, msr_val);
+    host_phys_write(64, entry_addr + 8, msr_val);
     msr_off = msr_off + 16;
     msr_rem = msr_rem - 1
   }
@@ -1186,7 +1186,7 @@ function vmx_check_msr_bitmap(msr_idx, is_write) = {
   } else {
     // msr_rel[12:3] = byte offset, msr_rel[2:0] = bit within byte
     let addr : qword = vmcs.msr_bitmap + region_base + zero_extend(msr_rel[12..3]);
-    let byte_val : bits(8) = phys_read(addr);
+    let byte_val : bits(8) = host_phys_read(addr);
     let bit_in_byte : range(0, 7) = unsigned(msr_rel[2..0]);
     byte_val[bit_in_byte] == 0b1
   }
@@ -1255,7 +1255,7 @@ function vmx_check_io_bitmap(port, size) = {
         // Bit index within the 32K-port region
         let bit_idx : bits(15) = port16[14..0];
         let addr : qword = bitmap_base + zero_extend(bit_idx[14..3]);
-        let byte_val : bits(8) = phys_read(addr);
+        let byte_val : bits(8) = host_phys_read(addr);
         let bit_in_byte : range(0, 7) = unsigned(bit_idx[2..0]);
         if byte_val[bit_in_byte] == 0b1 then any_set = true
       }

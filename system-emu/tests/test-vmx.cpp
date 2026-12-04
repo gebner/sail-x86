@@ -1585,6 +1585,47 @@ TEST(ept_misconfig_exit) {
   model.model_fini();
 }
 
+TEST(vmx_structures_bypass_ept) {
+  // The I/O bitmaps and the VM-exit MSR-store area are at host-physical
+  // addresses (SDM Vol.3C §25.6.4, §25.7.2): EPT, which here maps the
+  // guest-physical 2-4MB to host-physical 4-6MB, does not apply to them.
+  static constexpr u64 EPT_PD = 0x20C000, IO_BITMAP_A = 0x208000, IO_BITMAP_B = 0x209000,
+                       MSR_STORE = 0x20A000, EPT_SHIFT = 0x200000;
+  x86::Model model;
+  init_vmx_model(model);
+  setup_vm86_guest(model);
+  static const u8 out_e9[] = {0xe6, 0xe9};  // OUT 0E9H, AL
+  model.phys_mem.write_bytes(0x20100, out_e9, sizeof(out_e9));
+  model.phys_mem.write64(EPT_PDPT, EPT_PD | 7);
+  model.phys_mem.write64(EPT_PD, (6 << 3) | 0x80 | 7);
+  model.phys_mem.write64(EPT_PD + 8, (0x200000 + EPT_SHIFT) | (6 << 3) | 0x80 | 7);
+  memset(model.phys_mem.ram_ptr() + IO_BITMAP_A, 0, 0x2000);
+  memset(model.phys_mem.ram_ptr() + IO_BITMAP_A + EPT_SHIFT, 0, 0x2000);
+  model.phys_mem.write8(IO_BITMAP_A + 0xe9 / 8, 1 << (0xe9 % 8));
+  model.zvmcs.zprimary_proc_controls |= 1U << 25;  // use I/O bitmaps
+  model.zvmcs.zio_bitmap_a = IO_BITMAP_A;
+  model.zvmcs.zio_bitmap_b = IO_BITMAP_B;
+  model.phys_mem.write32(MSR_STORE, 0xC0000102);  // IA32_KERNEL_GS_BASE
+  model.phys_mem.write64(MSR_STORE + 8, 0);
+  model.phys_mem.write32(MSR_STORE + EPT_SHIFT, 0xC0000102);
+  model.phys_mem.write64(MSR_STORE + EPT_SHIFT + 8, 0);
+  model.zvmcs.zexit_msr_store_addr = MSR_STORE;
+  model.zvmcs.zexit_msr_store_count = 1;
+  model.zKERNEL_GS_BASE = 0x1234;
+  static const u8 launch[] = {0x0f, 0x01, 0xc2};
+  model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
+  model.zRIP = CODE_ADDR;
+  model.zsystem_state = x86::zSysRunning;
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, true);
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, false);
+  ASSERT_EQ((u64)model.zvmcs.zexit_reason, 0x1EUL);  // I/O instruction
+  ASSERT_EQ(model.phys_mem.read64(MSR_STORE + 8), 0x1234UL);
+  ASSERT_EQ(model.phys_mem.read64(MSR_STORE + EPT_SHIFT + 8), 0UL);
+  model.model_fini();
+}
+
 TEST(entry_msr_load_efer_fails) {
   // A VM-entry MSR-load entry that WRMSR would #GP on fails VM entry with
   // exit reason 34 and its 1-based index as qualification (SDM Vol.3C
@@ -1743,6 +1784,7 @@ int main() {
   run_test_vm86_guest_entry_and_exit();
   run_test_vm86_guest_segment_checks();
   run_test_ept_misconfig_exit();
+  run_test_vmx_structures_bypass_ept();
   run_test_pae_guest_pdptes_from_vmcs();
   run_test_entry_msr_load_efer_fails();
   run_test_vmread_vmwrite_32bit();
