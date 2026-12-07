@@ -1283,12 +1283,15 @@ function vmx_check_io_bitmap(port, size) = {
 // If bit 24 = 1, all IN/OUT exit unconditionally.
 val vmx_exit_if_io : (word, operand_size, bool) -> unit
 function vmx_exit_if_io(port, size, is_in) = {
+  // The I/O bitmaps are consulted only in VMX non-root operation (SDM
+  // Vol.3C §26.1.3).
   let should_exit : bool =
-    if vmcs.primary_proc_controls[25] == 0b1 then
+    if ~(in_vmx_non_root) then false
+    else if vmcs.primary_proc_controls[25] == 0b1 then
       vmx_check_io_bitmap(port, size)
     else
       vmcs.primary_proc_controls[24] == 0b1;
-  if in_vmx_non_root & should_exit then {
+  if should_exit then {
     // Qualification: SDM Table 28-5
     // Bits 2:0 = size - 1 (0=byte,1=word,3=dword)
     // Bit 3 = direction (1=IN, 0=OUT)
