@@ -553,9 +553,11 @@ function vm_exit_load_host(reason, qual) = {
 
   // --- Load host state from VMCS (SDM §28.5) ---
   let host64 : bool = vmcs.exit_controls[9] == 0b1;
-  // CR0: only MP, EM, TS, WP and AM are loaded; ET, CD, NW, the reserved
-  // bits and the bits fixed in VMX operation are not (§28.5.1).
-  let cr0_loaded : qword = 0x000000000005000E;
+  // CR0: PE, MP, EM, TS, NE, WP, AM and PG are loaded; ET, CD, NW and the
+  // reserved bits are not (§28.5.1). PE, NE and PG are fixed to 1 in VMX
+  // operation (the host-state checks require them in host_cr0); they must be
+  // loaded, as an unrestricted guest may have cleared PE and PG.
+  let cr0_loaded : qword = 0x000000008005002F;
   CR0 = (CR0 & ~(cr0_loaded)) | (vmcs.host_cr0 & cr0_loaded);
   CR3 = vmcs.host_cr3;
   ptc_vmx_transition();
