@@ -133,6 +133,13 @@ has to model the operating system itself.
 - `kvm/` — KVM-based differential tests against real hardware
 - `test/` — test programs
 
+## Paper
+
+How the model was built and validated, and how it is used for
+machine-code verification, is described in
+[sail-x86: Formalizing x86-64 for Full-System Execution and Machine-Code Verification](https://arxiv.org/abs/2611.40606)
+by Rui Ueyama and Takahiro Shinagawa.
+
 ## Acknowledgement
 
 This work was supported by JST, CREST Grant Number JPMJCR22M3, Japan.
