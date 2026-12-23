@@ -128,7 +128,10 @@ enum MandatoryPrefix = {
 // x86 instructions are at most 15 bytes; raises #GP(0) if exceeded.
 val fetch : forall 'n, 'n > 0. int('n) -> bits(8 * 'n)
 function fetch(n) = {
-  if unsigned(decode_pos) - unsigned(insn_start) + n > 15 then {
+  // Modular difference: the instruction may wrap around the end of the
+  // address space (RIP = 0xFFFF_FFFF_FFFF_FFFF in 64-bit mode), and the
+  // 15-byte limit still applies to it.
+  if unsigned(decode_pos - insn_start) + n > 15 then {
     throw(Fault(EXN_GP, 0x00000000))
   };
   // The whole instruction must fit within CS.limit, including
