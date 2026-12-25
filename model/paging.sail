@@ -385,11 +385,40 @@ function phys_set_bits_locked(acc, addr, bits) = {
   phys_write_acc(lacc, addr, old | bits)
 }
 
+// Whether an access of nbytes at a physical address crosses a page boundary.
+// The callers of phys_read_acc and phys_write_acc translate only the first
+// byte of an access through EPT, so they keep their accesses within a page
+// (translate_addr preserves the page offset).  The implicit accesses below
+// (for example the real-mode IVT entry at IDTR.base + 4 * vector) need not,
+// and the pages of such an access are translated independently, so they are
+// split into bytes.
+val phys_crosses_page : (qword, int) -> bool
+function phys_crosses_page(addr, nbytes) = unsigned(addr[11 .. 0]) + nbytes > 4096
+
 val phys_read : forall 'n, 'n > 0. (implicit('n), qword) -> bits('n)
-function phys_read(n, addr) = phys_read_acc(n, acc_implicit, addr)
+function phys_read(n, addr) = {
+  let 'nbytes = n / 8;
+  assert('nbytes > 0 & 8 * 'nbytes == 'n, "memory accesses are whole bytes");
+  if phys_crosses_page(addr, nbytes) then {
+    var bytes : vector('nbytes, bits(8)) = vector_init(nbytes, 0x00);
+    foreach (i from 0 to (nbytes - 1)) {
+      bytes[i] = phys_read_acc(8, acc_implicit, add_bits_int(addr, i))
+    };
+    from_bytes_le(bytes)
+  } else phys_read_acc(n, acc_implicit, addr)
+}
 
 val phys_write : forall 'n, 'n > 0. (implicit('n), qword, bits('n)) -> unit
-function phys_write(n, addr, data) = phys_write_acc(n, acc_implicit, addr, data)
+function phys_write(n, addr, data) = {
+  let 'nbytes = n / 8;
+  assert('nbytes > 0 & 8 * 'nbytes == 'n, "memory accesses are whole bytes");
+  if phys_crosses_page(addr, nbytes) then {
+    let bytes : vector('nbytes, bits(8)) = to_bytes_le(nbytes, data);
+    foreach (i from 0 to (nbytes - 1)) {
+      phys_write_acc(8, acc_implicit, add_bits_int(addr, i), bytes[i])
+    }
+  } else phys_write_acc(n, acc_implicit, addr, data)
+}
 
 // Implicit accesses to host-physical memory, which bypass EPT even in VMX
 // non-root operation: the VMX structures the VMCS points to, such as the
