@@ -104,6 +104,35 @@ function raise_NM() = {
 // POPCNT (SDM Vol.3A §2.5) and the VEX-encoded general-purpose
 // instructions (BMI1, BMI2: Vol.2A §2.6.1, Type 13) are not affected.
 
+// The destinations an instruction can write before its exceptions are
+// known, saved when an exception is unmasked so #XM can leave them
+// unaltered.
+register simd_fp_snapshot : bool
+register simd_fp_saved_zmm : vector(32, zmmword)
+register simd_fp_saved_gpr : vector(16, qword)
+register simd_fp_saved_kreg : vector(8, qword)
+register simd_fp_saved_x87_st : vector(8, fp80)
+register simd_fp_saved_x87_sw : word
+register simd_fp_saved_x87_tw : word
+
+// Snapshot the destinations when some SIMD floating-point exception is
+// unmasked.  Every instruction that can report one first passes one of the
+// CR0 checks below (check_cr0_sse, check_cr0_ts, check_cr0_x87), before it
+// writes a destination, so the checks take the snapshot.  Taking it there
+// rather than before every instruction leaves the other instructions
+// without this effect.
+val simd_fp_save_dests : unit -> unit
+function simd_fp_save_dests() =
+  if ~(simd_fp_snapshot) & MXCSR[12..7] != 0b111111 then {
+    simd_fp_snapshot = true;
+    simd_fp_saved_zmm = ZMM;
+    simd_fp_saved_gpr = GPR;
+    simd_fp_saved_kreg = KREG;
+    simd_fp_saved_x87_st = x87_ST;
+    simd_fp_saved_x87_sw = x87_sw;
+    simd_fp_saved_x87_tw = x87_tw
+  }
+
 // MMX and legacy-encoded SSE instructions, LDMXCSR, STMXCSR and EMMS: #UD
 // if EM = 1, whatever TS; else #NM if TS = 1.  SDM Vol.3A §2.5: "If the EM
 // flag is set, the setting of the TS flag has no effect on the execution
@@ -116,7 +145,8 @@ function raise_NM() = {
 val check_cr0_sse : unit -> unit
 function check_cr0_sse() = {
   if CR0[2] == 0b1 then raise_UD();   // EM
-  if CR0[3] == 0b1 then raise_NM()    // TS
+  if CR0[3] == 0b1 then raise_NM();   // TS
+  simd_fp_save_dests()
 }
 
 // Legacy XMM instructions, including mixed MMX/XMM operations, and
@@ -141,7 +171,10 @@ function check_legacy_sse() = {
 // raises when cpu_vex_em_ud is set (check_cr0_em_vex). VLDMXCSR and VSTMXCSR on
 // that host do follow the legacy EM rule (dispatch_vex_with_byte2).
 val check_cr0_ts : unit -> unit
-function check_cr0_ts() = if CR0[3] == 0b1 then raise_NM()
+function check_cr0_ts() = {
+  if CR0[3] == 0b1 then raise_NM();
+  simd_fp_save_dests()
+}
 
 // The APM's #UD for VEX- and EVEX-encoded instructions when CR0.EM = 1:
 // raised if cpu_vex_em_ud is set, before the #NM of check_cr0_ts.
@@ -157,7 +190,10 @@ function check_cr0_em_vex() = if CR0[2] == 0b1 & cpu_vex_em_ud then raise_UD()
 // instructions when EM is set results in an #NM exception instead" (APM
 // Vol.2 §3.1.1). WAIT/FWAIT has a rule of its own (opcode 9B).
 val check_cr0_x87 : unit -> unit
-function check_cr0_x87() = if CR0[2] == 0b1 | CR0[3] == 0b1 then raise_NM()
+function check_cr0_x87() = {
+  if CR0[2] == 0b1 | CR0[3] == 0b1 then raise_NM();
+  simd_fp_save_dests()
+}
 
 // Native x87 exception delivery (SDM Vol.1 §8.7.1): the wait of a waiting
 // x87 instruction, WAIT/FWAIT and the MMX instructions.  The instruction

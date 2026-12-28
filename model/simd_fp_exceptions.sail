@@ -25,17 +25,6 @@ register simd_fp_flags : bits(6)
 // EVEX.b on a register operand: suppress all exceptions.
 register simd_fp_sae : bool
 
-// The destinations an instruction can write before its exceptions are
-// known, saved when an exception is unmasked so #XM can leave them
-// unaltered.
-register simd_fp_snapshot : bool
-register simd_fp_saved_zmm : vector(32, zmmword)
-register simd_fp_saved_gpr : vector(16, qword)
-register simd_fp_saved_kreg : vector(8, qword)
-register simd_fp_saved_x87_st : vector(8, fp80)
-register simd_fp_saved_x87_sw : word
-register simd_fp_saved_x87_tw : word
-
 let SIMD_FP_PRE : bits(6) = 0b000111  // IE, DE, ZE
 
 // Adds flags detected by the model itself (e.g. a signalling compare of a
@@ -63,21 +52,12 @@ function simd_fp_reset() = {
   simd_fp_snapshot = false
 }
 
-// Before an instruction: snapshot the destinations when some exception is
-// unmasked.
+// Before an instruction.  The destinations are snapshotted later, by the
+// CR0 checks (simd_fp_save_dests, exceptions.sail).
 val simd_fp_begin : unit -> unit
 function simd_fp_begin() = {
   let _ = __simd_fp_take_flags();
-  simd_fp_reset();
-  if MXCSR[12..7] != 0b111111 then {
-    simd_fp_snapshot = true;
-    simd_fp_saved_zmm = ZMM;
-    simd_fp_saved_gpr = GPR;
-    simd_fp_saved_kreg = KREG;
-    simd_fp_saved_x87_st = x87_ST;
-    simd_fp_saved_x87_sw = x87_sw;
-    simd_fp_saved_x87_tw = x87_tw
-  }
+  simd_fp_reset()
 }
 
 // After an instruction: commit its flags to MXCSR, and raise #XM (or #UD)
