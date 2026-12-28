@@ -264,7 +264,9 @@ function step() = {
       complete_vm_exit(VMEXIT_INTERRUPT_WINDOW, zeros());
       return ()
     };
-    let irq_vec = if nmi then {
+    // The annotation is for the Lean backend, which otherwise types irq_vec
+    // like EXN_NMI (a Nat) and turns "none pending" (-1) into vector 0.
+    let irq_vec : int = if nmi then {
       nmi_pending = false;
       nmi_blocked = true;
       EXN_NMI
