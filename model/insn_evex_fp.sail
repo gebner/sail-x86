@@ -705,8 +705,8 @@ function dispatch_evex_fp(op, pfx) = {
     let modrm = fetch(1);
     match mp {
       MP_NONE => evex_convert(if pfx.rex_w then CvtNarrow(N6432_I2F) else CvtSame(PU_CvtDQ2PS), modrm, pfx),
-      MP_66 => evex_convert(CvtSame(PU_CvtPS2DQ), modrm, pfx),
-      MP_F3 => evex_convert(CvtSame(PU_CvtTPS2DQ), modrm, pfx),
+      MP_66 => if pfx.rex_w then raise_UD() else evex_convert(CvtSame(PU_CvtPS2DQ), modrm, pfx),
+      MP_F3 => if pfx.rex_w then raise_UD() else evex_convert(CvtSame(PU_CvtTPS2DQ), modrm, pfx),
       _ => raise_UD(),
     }
   },
